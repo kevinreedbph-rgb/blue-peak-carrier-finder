@@ -31,7 +31,7 @@ app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{
  if(q.query.date_from)add(q.query.date_from,'c.authority_start_date >= ?::date');
  if(q.query.date_to)add(q.query.date_to,'c.authority_start_date <= ?::date');
  if(q.query.age_days==='last-5-months')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '5 months')::date AND c.authority_start_date <= CURRENT_DATE");
- else if(q.query.age_days&&/^\\d+-\\d+$/.test(q.query.age_days)){const [min,max]=q.query.age_days.split('-').map(Number);a.push(max);w.push('c.authority_start_date >= CURRENT_DATE - ($'+a.length+' * INTERVAL \'1 day\')');a.push(min);w.push('c.authority_start_date <= CURRENT_DATE - ($'+a.length+' * INTERVAL \'1 day\')');}
+ else if(q.query.age_days&&/^\d+-\d+$/.test(q.query.age_days)){const [min,max]=q.query.age_days.split('-').map(Number);a.push(max);w.push('c.authority_start_date >= CURRENT_DATE - ($'+a.length+' * INTERVAL \'1 day\')');a.push(min);w.push('c.authority_start_date <= CURRENT_DATE - ($'+a.length+' * INTERVAL \'1 day\')');}
  const sql="SELECT c.id,c.mc_number,c.dot_number,c.legal_name,c.operating_status,c.state,c.city,c.phone,c.email,c.equipment,c.authority_start_date,c.company_officer_1,c.company_officer_2,c.total_drivers,c.truck_units,(CURRENT_DATE-c.authority_start_date) AS mc_age_days,CASE WHEN ls.id IS NULL THEN 'new' ELSE ls.status END AS lead_status FROM carriers c LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id="+userParam+" WHERE "+w.join(' AND ')+" ORDER BY c.authority_start_date DESC NULLS LAST LIMIT 500";
  const r=await pool.query(sql,a);await log(q,'carrier_search',{query:q.query,result_count:r.rowCount});s.json({carriers:r.rows,total:r.rowCount});
 }));
