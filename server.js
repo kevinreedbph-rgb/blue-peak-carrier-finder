@@ -24,9 +24,9 @@ async function assertFmcsaNotStopping(){
  const r=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
  if(r.rows[0]?.status==='stopping'){const e=Error('FMCSA scan stopped by administrator.');e.code='FMCSA_SCAN_STOPPED';throw e;}
 }
-function normalizeDotNumber(value){const digits=String(value??'').replace(/\\D/g,'');return digits||null;}
-function normalizeMcDocket(value){const m=String(value??'').trim().toUpperCase().match(/MC[\\s-]*0*(\\d+)/);return m?'MC'+m[1]:null;}
-function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\\d{8}$/.test(v))return v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);if(/^\\d{4}-\\d{2}-\\d{2}/.test(v))return v.slice(0,10);const d=new Date(v);return Number.isNaN(d.getTime())?null:d.toISOString().slice(0,10);}
+function normalizeDotNumber(value){const digits=String(value??'').replace(/\D/g,'');return digits||null;}
+function normalizeMcDocket(value){const m=String(value??'').trim().toUpperCase().match(/MC[\s-]*0*(\d+)/);return m?'MC'+m[1]:null;}
+function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{8}$/.test(v))return v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);if(/^\d{4}-\d{2}-\d{2}/.test(v))return v.slice(0,10);const d=new Date(v);return Number.isNaN(d.getTime())?null:d.toISOString().slice(0,10);}
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
  let offset=0,limit=1000;
  for(;;){
