@@ -30,7 +30,7 @@ app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{
  if(q.query.equipment){const types=String(q.query.equipment).split(',').map(x=>x.trim()).filter(Boolean);if(types.length){a.push(types.map(x=>'%'+x+'%'));w.push('EXISTS (SELECT 1 FROM unnest($'+a.length+'::text[]) AS t(pattern) WHERE c.equipment ILIKE t.pattern)');}}
  if(q.query.date_from)add(q.query.date_from,'c.authority_start_date >= ?::date');
  if(q.query.date_to)add(q.query.date_to,'c.authority_start_date <= ?::date');
- if(q.query.age_days==='today')w.push('c.authority_start_date = CURRENT_DATE');else if(q.query.age_days==='last-2-days')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '1 day')::date AND c.authority_start_date <= CURRENT_DATE");else if(q.query.age_days==='last-5-months')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '5 months')::date AND c.authority_start_date <= CURRENT_DATE");
+ if(q.query.age_days==='today'){w.push("c.authority_start_date = (NOW() AT TIME ZONE 'America/New_York')::date");w.push("upper(c.operating_status) = 'ACTIVE'");}else if(q.query.age_days==='last-2-days')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '1 day')::date AND c.authority_start_date <= CURRENT_DATE");else if(q.query.age_days==='last-5-months')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '5 months')::date AND c.authority_start_date <= CURRENT_DATE");
  else if(q.query.age_days&&/^\d+-\d+$/.test(q.query.age_days)){const [min,max]=q.query.age_days.split('-').map(Number);a.push(max);w.push('c.authority_start_date >= CURRENT_DATE - ($'+a.length+' * INTERVAL \'1 day\')');a.push(min);w.push('c.authority_start_date <= CURRENT_DATE - ($'+a.length+' * INTERVAL \'1 day\')');}
  const totalResult=await pool.query("SELECT COUNT(*)::int AS total FROM carriers c LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id="+userParam+" WHERE "+w.join(' AND '),a);
  const limit=Math.min(500,Math.max(1,Number.parseInt(q.query.limit,10)||500)),offset=Math.max(0,Number.parseInt(q.query.offset,10)||0),pageArgs=a.concat([limit,offset]);
@@ -182,9 +182,9 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
     const grantDay=String(originalGrantDate).slice(0,10);
-    const todayUtc=new Date().toISOString().slice(0,10);
+    const todayUs=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
-    if(mode==='today'&&grantDay!==todayUtc)continue;
+    if(mode==='today'&&grantDay!==todayUs)continue;
     if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
     batch.push([a.mc,dot,x.legal_name||null,a.status||'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,(x.truck_units!==undefined&&x.truck_units!==null&&String(x.truck_units).trim()!==''?Number(x.truck_units):null),true]);
