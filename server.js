@@ -181,7 +181,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     if(!originalGrantDate){missingGrantDate++;continue;}
     const grantDay=String(originalGrantDate).slice(0,10);
     const todayUtc=new Date().toISOString().slice(0,10);
-    const fiveMonthsAgo=new Date();fiveMonthsAgo.setUTCMonth(fiveMonthsAgo.getUTCMonth()-5);
+    const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
     if(mode==='today'&&grantDay!==todayUtc)continue;
     if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
