@@ -193,6 +193,10 @@ async function runFmcsaSync(stateCode=null){
 async function scheduledScan(){
  if(process.env.FMCSA_SYNC_ENABLED==='false'){console.log('FMCSA sync disabled by explicit configuration.');return;}
  const states=['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'];
+ const queueLockClient=await pool.connect();
+ const queueLock=await queueLockClient.query("SELECT pg_try_advisory_lock(74025127) AS locked");
+ if(!queueLock.rows[0].locked){queueLockClient.release();console.log('Daily FMCSA queue already active on another app instance.');return;}
+ try{
  const current=await pool.query("SELECT status,result FROM fmcsa_sync_jobs WHERE id=1");
  if(['running','stopping'].includes(current.rows[0]?.status)){console.log('Daily FMCSA queue not started: another scan is active.');return;}
  const saved=current.rows[0]?.result?.dailyStateQueue;
@@ -218,6 +222,7 @@ async function scheduledScan(){
   await updateFmcsaSyncJob(stopped?'stopped':'failed',message,{dailyStateQueue:{nextIndex:completed.length,completedStates:completed,startedAt}},stopped?null:e.message).catch(dbError=>console.error('Could not save daily queue state:',dbError));
   console.error(message);
  }
+ }finally{try{await queueLockClient.query("SELECT pg_advisory_unlock(74025127)");}finally{queueLockClient.release();}}
 }
 async function updateFmcsaSyncJob(status,stage,result,error){
  await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,$1,$2,CASE WHEN $1='running' THEN NOW() ELSE NULL END,CASE WHEN $1 IN ('completed','failed','stopped') THEN NOW() ELSE NULL END,$3,$4) ON CONFLICT(id) DO UPDATE SET status=CASE WHEN fmcsa_sync_jobs.status='stopping' AND EXCLUDED.status='running' THEN 'stopping' ELSE EXCLUDED.status END,stage=CASE WHEN fmcsa_sync_jobs.status='stopping' AND EXCLUDED.status='running' THEN fmcsa_sync_jobs.stage ELSE EXCLUDED.stage END,finished_at=EXCLUDED.finished_at,result=COALESCE(EXCLUDED.result,fmcsa_sync_jobs.result),error=EXCLUDED.error",
