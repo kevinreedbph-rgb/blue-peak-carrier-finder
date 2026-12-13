@@ -23,7 +23,7 @@ app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{
  const userParam='$1';
  const leadMode=q.query.lead_status||'new';
  if(leadMode==='new')w.push('ls.id IS NULL');else if(leadMode==='called')w.push("ls.status='called'");
- if(q.query.new_today==='1')w.push('c.created_at >= CURRENT_DATE');
+ if(q.query.new_today==='1')w.push('c.authority_start_date = CURRENT_DATE');
  const add=(v,sql)=>{const n=a.length+1;a.push(v);w.push(sql.replace('?', '$'+n));};
  if(q.query.q){a.push('%'+q.query.q+'%');const n=a.length;w.push('(c.legal_name ILIKE $'+n+' OR c.mc_number ILIKE $'+n+' OR c.dot_number ILIKE $'+n+' OR c.phone ILIKE $'+n+')');}
  if(q.query.state)add(q.query.state.toUpperCase(),'UPPER(c.state)=?');
