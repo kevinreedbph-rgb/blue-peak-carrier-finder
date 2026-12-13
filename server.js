@@ -27,6 +27,20 @@ async function assertFmcsaNotStopping(){
 function normalizeDotNumber(value){const digits=String(value??'').replace(/\D/g,'');return digits||null;}
 function normalizeMcDocket(value){const m=String(value??'').trim().toUpperCase().match(/MC[\s-]*0*(\d+)/);return m?'MC'+m[1]:null;}
 function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{8}$/.test(v))return v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);if(/^\d{4}-\d{2}-\d{2}/.test(v))return v.slice(0,10);const d=new Date(v);return Number.isNaN(d.getTime())?null:d.toISOString().slice(0,10);}
+async function diagnoseAuthorityCensusJoin(authByDot){
+ const sampleDots=Array.from(authByDot.keys()).slice(0,100);
+ if(!sampleDots.length)return {sampled:0,matches:0};
+ const u=new URL('https://data.transportation.gov/resource/'+FMCSA.census+'.json');
+ u.searchParams.set('$select','dot_number');
+ u.searchParams.set('$where','dot_number IN ('+sampleDots.join(',')+')');
+ u.searchParams.set('$limit','100');
+ const r=await fetch(u,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:AbortSignal.timeout(60000)});
+ if(!r.ok)throw Error('FMCSA DOT join preflight returned HTTP '+r.status);
+ const rows=await r.json();
+ if(!Array.isArray(rows))throw Error('FMCSA DOT join preflight returned an unexpected response.');
+ const found=new Set(rows.map(x=>normalizeDotNumber(x.dot_number)).filter(Boolean));
+ return {sampled:sampleDots.length,matches:sampleDots.filter(dot=>found.has(dot)).length};
+}
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
  let offset=0,limit=1000;
  for(;;){
@@ -62,7 +76,7 @@ async function runFmcsaSync(){
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
  if(!lock.rows[0].locked){lockClient.release();return {skipped:true,reason:'A sync is already running.'};}
- const started=new Date();let imported=0,censusRows=0,authorityRows=0,historyRows=0,matchedCensusRows=0,invalidMcDockets=0,historyDateRows=0;
+ const started=new Date();let imported=0,censusRows=0,authorityRows=0,historyRows=0,matchedCensusRows=0,invalidMcDockets=0,historyDateRows=0,dotSampleCount=0,dotSampleMatches=0;
  try{
   // Build only the compact join indexes first, one 1,000-row JSON page at a time.
   const authByDot=new Map();
@@ -79,6 +93,12 @@ async function runFmcsaSync(){
     }
    },async(total,page)=>{const stage='Step 1/3: MC authority rows received: '+total+'; matched DOTs: '+authByDot.size;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
   if(!authorityRows||!authByDot.size)throw Error('FMCSA motor-carrier authority baseline empty. Existing records were left untouched.');
+  const joinCheck=await diagnoseAuthorityCensusJoin(authByDot);
+  dotSampleCount=joinCheck.sampled;dotSampleMatches=joinCheck.matches;
+  const joinStage='Step 1/3: Authority rows '+authorityRows+'; DOT keys '+authByDot.size+'; Census sample matches '+dotSampleMatches+'/'+dotSampleCount;
+  console.log('FMCSA join preflight:',joinStage);
+  await updateFmcsaSyncJob('running',joinStage,null,null);
+  if(!dotSampleMatches)throw Error('FMCSA DOT join preflight found 0 Census matches for '+dotSampleCount+' sampled active-authority DOT numbers. No carrier records were changed. Check FMCSA source field values before running the full Census scan.');
   const startByDocket=new Map();
   await updateFmcsaSyncJob('running','Step 2/3: Downloading authority history...',null,null);
   console.log('FMCSA progress: starting authority history dataset.');
@@ -123,14 +143,14 @@ async function runFmcsaSync(){
     await flush();
    },async(total,page)=>{const stage='Step 3/3: Census rows checked: '+total+'; DOT matches: '+matchedCensusRows+'; carriers imported: '+imported;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
   if(!censusRows)throw Error('FMCSA census baseline empty. Existing records were left untouched.');
-  if(imported===0)throw Error('No eligible carriers were joined. Existing records were left untouched. Census rows='+censusRows+', authority rows='+authorityRows+', authority DOT keys='+authByDot.size+', census DOT matches='+matchedCensusRows+', invalid MC docket rows='+invalidMcDockets+', history rows='+historyRows+', history dates parsed='+historyDateRows+'.');
+  if(imported===0)throw Error('No eligible carriers were joined. Existing records were left untouched. Census rows='+censusRows+', authority rows='+authorityRows+', authority DOT keys='+authByDot.size+', census DOT matches='+matchedCensusRows+', invalid MC docket rows='+invalidMcDockets+', history rows='+historyRows+', history dates parsed='+historyDateRows+', DOT preflight matches='+dotSampleMatches+'/'+dotSampleCount+'.');
   await assertFmcsaNotStopping();
   await updateFmcsaSyncJob('running','Finalizing carrier records and safely updating inactive entries...',null,null);
   await assertFmcsaNotStopping();
   console.log('FMCSA progress: finalizing imported records:',imported);
   await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:censusRows,authority_rows:authorityRows,history_rows:historyRows,started_at:started.toISOString()})]);
-  return {ok:true,imported,censusRows,authorityRows,historyRows,matchedCensusRows,invalidMcDockets,historyDateRows};
+  return {ok:true,imported,censusRows,authorityRows,historyRows,matchedCensusRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches};
  }finally{try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
 }
 async function scheduledScan(){
