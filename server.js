@@ -20,7 +20,20 @@ app.get('/api/admin/search-records',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.jso
 app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{let w=["UPPER(COALESCE(operating_status,''))='ACTIVE'","general_freight=TRUE","truck_units BETWEEN 1 AND 2"];let a=[];if(q.query.new_today==='1')w.push('created_at >= CURRENT_DATE');const add=(v,sql)=>{a.push(v);w.push(sql.replace('?',`$${a.length}`));};if(q.query.q){a.push('%'+q.query.q+'%');const n=a.length;w.push(`(legal_name ILIKE $${n} OR mc_number ILIKE $${n} OR dot_number ILIKE $${n} OR phone ILIKE $${n})`);}if(q.query.state)add(q.query.state.toUpperCase(),'UPPER(state)=?');if(q.query.equipment){const types=String(q.query.equipment).split(',').map(x=>x.trim()).filter(Boolean);if(types.length){a.push(types.map(x=>'%'+x+'%'));w.push(`EXISTS (SELECT 1 FROM unnest($${a.length}::text[]) AS t(pattern) WHERE equipment ILIKE t.pattern)`);}}if(q.query.date_from)add(q.query.date_from,'authority_start_date >= ?::date');if(q.query.date_to)add(q.query.date_to,'authority_start_date <= ?::date');if(q.query.age_days&&/^\d+-\d+$/.test(q.query.age_days)){const [min,max]=q.query.age_days.split('-').map(Number);a.push(max);w.push(`authority_start_date >= CURRENT_DATE - (${a.length} * INTERVAL '1 day')`);a.push(min);w.push(`authority_start_date <= CURRENT_DATE - (${a.length} * INTERVAL '1 day')`);}const r=await pool.query(`SELECT mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,(CURRENT_DATE-authority_start_date) AS mc_age_days FROM carriers WHERE ${w.join(' AND ')} ORDER BY authority_start_date DESC LIMIT 500`,a);await log(q,'carrier_search',{query:q.query,result_count:r.rowCount});s.json({carriers:r.rows,total:r.rowCount});}));
 app.post('/api/admin/import-csv',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{const csv=String(q.body.csv||'');if(!csv||csv.length>15*1024*1024)return s.status(400).json({error:'CSV required, maximum 15 MB.'});const rows=parse(csv,{columns:true,skip_empty_lines:true,relax_column_count:true}),c={mc:process.env.FMCSA_MC_COLUMN||'mc_number',dot:process.env.FMCSA_DOT_COLUMN||'dot_number',name:process.env.FMCSA_NAME_COLUMN||'legal_name',status:process.env.FMCSA_STATUS_COLUMN||'operating_status',state:process.env.FMCSA_STATE_COLUMN||'phy_state',city:process.env.FMCSA_CITY_COLUMN||'phy_city',phone:process.env.FMCSA_PHONE_COLUMN||'telephone',email:process.env.FMCSA_EMAIL_COLUMN||'email_address',equipment:process.env.FMCSA_EQUIPMENT_COLUMN||'equipment',authorityDate:process.env.FMCSA_AUTHORITY_DATE_COLUMN||'authority_start_date',officer1:process.env.FMCSA_OFFICER1_COLUMN||'company_officer_1',officer2:process.env.FMCSA_OFFICER2_COLUMN||'company_officer_2',drivers:process.env.FMCSA_DRIVERS_COLUMN||'total_drivers',trucks:process.env.FMCSA_TRUCKS_COLUMN||'truck_units',freight:process.env.FMCSA_FREIGHT_COLUMN||'crgo_genfreight'};let count=0;for(const x of rows){const mc=String(x[c.mc]||'').trim();if(!mc)continue;const freight=String(x[c.freight]||'').trim().toUpperCase();await pool.query(`INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,source_updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::date,$11,$12,NULLIF($13,'')::int,NULLIF($14,'')::int,$15,NOW()) ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=EXCLUDED.phone,email=EXCLUDED.email,equipment=EXCLUDED.equipment,authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW()`,[mc,x[c.dot]||null,x[c.name]||null,x[c.status]||null,x[c.state]||null,x[c.city]||null,x[c.phone]||null,x[c.email]||null,x[c.equipment]||null,String(x[c.authorityDate]||'').replace(/^(\\d{4})(\\d{2})(\\d{2})$/,'$1-$2-$3'),x[c.officer1]||null,x[c.officer2]||null,x[c.drivers]||null,x[c.trucks]||null,['X','Y','YES','TRUE','1'].includes(freight)]);count++;}await log(q,'csv_import',{count});s.json({imported:count,note:'Authority grant date must come from FMCSA authority history; ADD_DATE is not the MC authority date.'});})));
 const FMCSA={census:'az4n-8mr2',authority:'inys-ebih',history:'yu5v-wbh6'};
+let activeFmcsaAbortController=null;
+function fmcsaStoppedError(){const e=Error('FMCSA scan stopped by administrator.');e.code='FMCSA_SCAN_STOPPED';return e;}
+async function fmcsaFetch(url){
+ const requestController=new AbortController();
+ const timeout=setTimeout(()=>requestController.abort(),60000);
+ const active=activeFmcsaAbortController;
+ const stopListener=()=>requestController.abort();
+ if(active){if(active.signal.aborted){clearTimeout(timeout);throw fmcsaStoppedError();}active.signal.addEventListener('abort',stopListener,{once:true});}
+ try{return await fetch(url,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:requestController.signal});}
+ catch(e){if(active?.signal.aborted)throw fmcsaStoppedError();if(requestController.signal.aborted)throw Error('FMCSA request timed out after 60 seconds.');throw e;}
+ finally{clearTimeout(timeout);if(active)active.signal.removeEventListener('abort',stopListener);}
+}
 async function assertFmcsaNotStopping(){
+ if(activeFmcsaAbortController?.signal.aborted)throw fmcsaStoppedError();
  const r=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
  if(r.rows[0]?.status==='stopping'){const e=Error('FMCSA scan stopped by administrator.');e.code='FMCSA_SCAN_STOPPED';throw e;}
 }
@@ -34,7 +47,7 @@ async function diagnoseAuthorityCensusJoin(authByDot){
  u.searchParams.set('$select','dot_number');
  u.searchParams.set('$where','dot_number IN ('+sampleDots.join(',')+')');
  u.searchParams.set('$limit','100');
- const r=await fetch(u,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:AbortSignal.timeout(60000)});
+ const r=await fmcsaFetch(u);
  if(!r.ok)throw Error('FMCSA DOT join preflight returned HTTP '+r.status);
  const rows=await r.json();
  if(!Array.isArray(rows))throw Error('FMCSA DOT join preflight returned an unexpected response.');
@@ -54,7 +67,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
   let r,lastError;
   for(let attempt=0;attempt<4;attempt++){
    try{
-    r=await fetch(u,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:AbortSignal.timeout(60000)});
+    r=await fmcsaFetch(u);
     if(r.ok)break;
     const detail=await r.text().catch(()=> '');
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+r.status+(detail?' — '+detail.slice(0,350):''));
@@ -76,7 +89,7 @@ async function runFmcsaSync(){
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
  if(!lock.rows[0].locked){lockClient.release();return {skipped:true,reason:'A sync is already running.'};}
- const started=new Date();let imported=0,censusRows=0,authorityRows=0,historyRows=0,matchedCensusRows=0,invalidMcDockets=0,historyDateRows=0,dotSampleCount=0,dotSampleMatches=0;
+ const started=new Date();const scanController=new AbortController();activeFmcsaAbortController=scanController;let imported=0,censusRows=0,authorityRows=0,historyRows=0,matchedCensusRows=0,invalidMcDockets=0,historyDateRows=0,dotSampleCount=0,dotSampleMatches=0;
  try{
   // Build only the compact join indexes first, one 1,000-row JSON page at a time.
   const authByDot=new Map();
@@ -151,7 +164,7 @@ async function runFmcsaSync(){
   await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:censusRows,authority_rows:authorityRows,history_rows:historyRows,started_at:started.toISOString()})]);
   return {ok:true,imported,censusRows,authorityRows,historyRows,matchedCensusRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches};
- }finally{try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
+ }finally{if(activeFmcsaAbortController===scanController)activeFmcsaAbortController=null;try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
 }
 async function scheduledScan(){
  try{
@@ -164,7 +177,8 @@ async function updateFmcsaSyncJob(status,stage,result,error){
  [status,stage||null,result?JSON.stringify(result):null,error||null]);
 }
 app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
- const r=await pool.query("UPDATE fmcsa_sync_jobs SET status='stopping',stage='Stop requested. Waiting for the current FMCSA page to finish...',error=NULL WHERE id=1 AND status='running' RETURNING id");
+ const r=await pool.query("UPDATE fmcsa_sync_jobs SET status='stopping',stage='Stop requested. Cancelling the current FMCSA request...',error=NULL WHERE id=1 AND status='running' RETURNING id");
+ if(r.rowCount&&activeFmcsaAbortController&&!activeFmcsaAbortController.signal.aborted)activeFmcsaAbortController.abort();
  if(!r.rowCount){const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'idle',stage:'No running scan.'});}
  s.json({status:'stopping',stage:'Stop requested. The scan will stop after the current request.'});
 })));
