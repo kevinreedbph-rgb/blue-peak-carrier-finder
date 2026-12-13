@@ -21,7 +21,7 @@ app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{let w=["UPPER(COALESCE(operati
 app.post('/api/admin/import-csv',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{const csv=String(q.body.csv||'');if(!csv||csv.length>15*1024*1024)return s.status(400).json({error:'CSV required, maximum 15 MB.'});const rows=parse(csv,{columns:true,skip_empty_lines:true,relax_column_count:true}),c={mc:process.env.FMCSA_MC_COLUMN||'mc_number',dot:process.env.FMCSA_DOT_COLUMN||'dot_number',name:process.env.FMCSA_NAME_COLUMN||'legal_name',status:process.env.FMCSA_STATUS_COLUMN||'operating_status',state:process.env.FMCSA_STATE_COLUMN||'phy_state',city:process.env.FMCSA_CITY_COLUMN||'phy_city',phone:process.env.FMCSA_PHONE_COLUMN||'telephone',email:process.env.FMCSA_EMAIL_COLUMN||'email_address',equipment:process.env.FMCSA_EQUIPMENT_COLUMN||'equipment',authorityDate:process.env.FMCSA_AUTHORITY_DATE_COLUMN||'authority_start_date',officer1:process.env.FMCSA_OFFICER1_COLUMN||'company_officer_1',officer2:process.env.FMCSA_OFFICER2_COLUMN||'company_officer_2',drivers:process.env.FMCSA_DRIVERS_COLUMN||'total_drivers',trucks:process.env.FMCSA_TRUCKS_COLUMN||'truck_units',freight:process.env.FMCSA_FREIGHT_COLUMN||'crgo_genfreight'};let count=0;for(const x of rows){const mc=String(x[c.mc]||'').trim();if(!mc)continue;const freight=String(x[c.freight]||'').trim().toUpperCase();await pool.query(`INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,source_updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::date,$11,$12,NULLIF($13,'')::int,NULLIF($14,'')::int,$15,NOW()) ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=EXCLUDED.phone,email=EXCLUDED.email,equipment=EXCLUDED.equipment,authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW()`,[mc,x[c.dot]||null,x[c.name]||null,x[c.status]||null,x[c.state]||null,x[c.city]||null,x[c.phone]||null,x[c.email]||null,x[c.equipment]||null,String(x[c.authorityDate]||'').replace(/^(\\d{4})(\\d{2})(\\d{2})$/,'$1-$2-$3'),x[c.officer1]||null,x[c.officer2]||null,x[c.drivers]||null,x[c.trucks]||null,['Y','YES','TRUE','1'].includes(freight)]);count++;}await log(q,'csv_import',{count});s.json({imported:count,note:'Authority grant date must come from FMCSA authority history; ADD_DATE is not the MC authority date.'});})));
 const FMCSA={census:'az4n-8mr2',authority:'inys-ebih',history:'yu5v-wbh6'};
 async function socrataRows(dataset,where,select,order,group){
- let offset=0,all=[],limit=50000;
+ let offset=0,all=[],limit=20000;
  for(;;){
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
   u.searchParams.set('$limit',String(limit));u.searchParams.set('$offset',String(offset));
@@ -29,8 +29,18 @@ async function socrataRows(dataset,where,select,order,group){
   if(select)u.searchParams.set('$select',select);
   if(order)u.searchParams.set('$order',order);
   if(group)u.searchParams.set('$group',group);
-  const r=await fetch(u,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'}});
-  if(!r.ok)throw Error('FMCSA dataset '+dataset+' returned HTTP '+r.status);
+  let r, lastError;
+  for(let attempt=0;attempt<4;attempt++){
+   try{
+    r=await fetch(u,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:AbortSignal.timeout(60000)});
+    if(r.ok)break;
+    const detail=await r.text().catch(()=> '');
+    lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+r.status+(detail?' — '+detail.slice(0,350):''));
+    if(![429,500,502,503,504].includes(r.status))throw lastError;
+   }catch(e){lastError=e;if(attempt===3)throw lastError;}
+   if(attempt<3)await new Promise(resolve=>setTimeout(resolve,1000*Math.pow(2,attempt)));
+  }
+  if(!r||!r.ok)throw lastError||Error('FMCSA request failed for '+dataset);
   const rows=await r.json();
   if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
   all.push(...rows);
