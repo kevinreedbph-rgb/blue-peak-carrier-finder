@@ -137,8 +137,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    "dot_number,legal_name,phy_city,phy_state,phone,email_address,company_officer_1,company_officer_2,total_drivers,truck_units,crgo_genfreight",
    "dot_number",null,async rows=>{
     censusRows+=rows.length;
-    for(const x of rows){
-     const dot=normalizeDotNumber(x.dot_number);
+    for(const x of rows){     const dot=normalizeDotNumber(x.dot_number);
      if(!dot||censusByDot.has(dot))continue;
      censusByDot.set(dot,x);
     }
@@ -232,7 +231,9 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     // A carrier is eligible when this specific property docket is currently ACTIVE.
     // Other pending/inactive dockets belonging to the same MC must not suppress it.
     const latest=latestHistoryByDocket.get(a.docket);
-    if(!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE')continue;
+    // Enforce the current FMCSA Authority status at the final import gate too.
+    // History can still show ACTIVE after the live authority has moved to PENDING.
+    if(a.currentStatus!=='ACTIVE'||!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE')continue;
     if(seenMcNumbers.has(a.mc))continue;
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
@@ -277,8 +278,7 @@ async function scheduledScan(){
  if(!claimed.rowCount)return;
  const results=[],failures=[];
  try{
-  for(let i=0;i<states.length;i++){
-   const state=states[i];
+  for(let i=0;i<states.length;i++){   const state=states[i];
    const status=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
    if(status.rows[0]?.status==='stopping')break;
    await updateFmcsaSyncJob('running','Daily 0-5 month refresh: state '+(i+1)+'/50 — '+state+'.',null,null);
