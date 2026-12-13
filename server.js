@@ -340,7 +340,7 @@ app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>
  const job=await pool.query("SELECT status,stage,started_at,finished_at,result,error FROM fmcsa_sync_jobs WHERE id=1");
  s.json({generated_at:new Date().toISOString(),totals,states:r.rows,scan:job.rows[0]||{status:'idle',stage:'No scan has been started.'}});
 })));
-app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
+app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,async()=>{
  const controller=activeFmcsaAbortController;
  if(controller&&!controller.signal.aborted)controller.abort();
  const nextStatus=controller?'stopping':'stopped';
@@ -348,12 +348,12 @@ app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const r=await pool.query("UPDATE fmcsa_sync_jobs SET status=$1,stage=$2,finished_at=CASE WHEN $1='stopped' THEN NOW() ELSE finished_at END,error=NULL WHERE id=1 AND status IN ('running','stopping') RETURNING status,stage",[nextStatus,nextStage]);
  if(!r.rowCount){const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'idle',stage:'No running scan.'});}
  s.json(r.rows[0]);
-})));
-app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
+}));
+app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,async()=>{
  const r=await pool.query("SELECT status,stage,started_at,finished_at,result,error FROM fmcsa_sync_jobs WHERE id=1");
  s.json(r.rows[0]||{status:'idle',stage:'No scan has been started.'});
-})));
-app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
+}));
+app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,async()=>{
  const requested=Array.isArray(q.body?.states)?q.body.states.map(x=>String(x).trim().toUpperCase()):[];
  const states=[...new Set(requested)];
  if(!states.length||states.some(x=>!US_STATE_CODES.has(x)))return s.status(400).json({error:'Select one or more valid US states, or select all 50 states.'});
@@ -385,7 +385,7 @@ app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,()=>admin(q,s,async()
    else await updateFmcsaSyncJob('completed','Zero Days scan completed for all '+results.length+' selected state(s).',summary,null);
   }catch(e){await updateFmcsaSyncJob('failed','Selected-state Zero Days scan failed.',null,e.message).catch(dbError=>console.error('Could not save Zero Days scan failure:',dbError));}
  });
-})));
+}));
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const requestedState=String(q.body?.state||'').trim().toUpperCase();
  const requestedMode=q.body?.mode==='today'?'today':'last-5-months';
@@ -405,12 +405,12 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
   }
  });
 })));
-app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
+app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,async()=>{
  if(process.env.FMCSA_SYNC_ENABLED==='false')return s.status(503).json({error:'FMCSA sync is disabled by configuration.'});
  const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");
  if(['running','stopping'].includes(current.rows[0]?.status))return s.status(409).json({error:'A 50-state or single-state scan is already running.',...current.rows[0]});
  s.status(202).json({status:'queued',stage:'Starting the 0-5 month refresh across all 50 states.'});
  setImmediate(()=>scheduledScan().catch(e=>console.error('Manual 50-state refresh failed:',e)));
-})));
+}));
 cron.schedule(process.env.FMCSA_CRON||'0 13 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
 const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
