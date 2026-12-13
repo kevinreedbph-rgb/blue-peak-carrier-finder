@@ -157,11 +157,13 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    await socrataEach(FMCSA.authority,where,"docket_number,usdot_number,op_auth_type,op_auth_status","docket_number",null,async rows=>{
     authorityRows+=rows.length;
     for(const a of rows){
-     const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket);
+     const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket),currentStatus=String(a.op_auth_status||'').trim().toUpperCase();
      if(!dot||!censusByDot.has(dot))continue;
      if(!mc){invalidMcDockets++;continue;}
      const arr=authByDot.get(dot)||[];
-     if(!arr.some(x=>x.docket===docket))arr.push({docket,mc});
+     const existing=arr.find(x=>x.docket===docket);
+     if(existing){if(currentStatus==='ACTIVE'||!existing.currentStatus)existing.currentStatus=currentStatus;}
+     else arr.push({docket,mc,currentStatus});
      authByDot.set(dot,arr);
     }
    });
@@ -200,12 +202,14 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   const activeMcNumbers=new Set(),latestNonActiveByMc=new Map();
   for(const arr of authByDot.values())for(const a of arr){
    const event=latestHistoryByDocket.get(a.docket);
-   if(!event)continue;
-   if(!event.latestConflict&&event.latestStatus==='ACTIVE'){activeMcNumbers.add(a.mc);continue;}
-   const status=event.latestConflict?'CONFLICT':event.latestStatus;
-   const prior=latestNonActiveByMc.get(a.mc);
-   if(!prior||event.latestDate>prior.latestDate)latestNonActiveByMc.set(a.mc,{latestDate:event.latestDate,status});
-   else if(event.latestDate===prior.latestDate&&status!==prior.status)prior.status='CONFLICT';
+   const currentStatus=String(a.currentStatus||'').trim().toUpperCase();
+   // Fail closed: current FMCSA Authority must say ACTIVE as well as the latest
+   // dated history event for this exact property docket. History alone can lag.
+   if(currentStatus==='ACTIVE'&&event&&!event.latestConflict&&event.latestStatus==='ACTIVE'){activeMcNumbers.add(a.mc);continue;}
+   const status=currentStatus&&currentStatus!=='ACTIVE'?currentStatus:(!event?'UNKNOWN':event.latestConflict?'CONFLICT':event.latestStatus||'UNKNOWN');
+   const prior=latestNonActiveByMc.get(a.mc),eventDate=event?.latestDate||'';
+   if(!prior||eventDate>prior.latestDate)latestNonActiveByMc.set(a.mc,{latestDate:eventDate,status});
+   else if(eventDate===prior.latestDate&&status!==prior.status)prior.status='CONFLICT';
   }
   const nonActiveEntries=Array.from(latestNonActiveByMc.entries()).filter(([mc])=>!activeMcNumbers.has(mc)).map(([mc,event])=>[mc,event.status]);
   for(const part of chunks(nonActiveEntries,250)){
