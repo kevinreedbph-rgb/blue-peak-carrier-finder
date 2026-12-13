@@ -107,46 +107,51 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
   if(rows.length<limit)break;
  }
 }
-async function runFmcsaSync(stateCode=null){
+async function runFmcsaSync(stateCode=null,sharedReferenceData=null,returnReferenceData=false){
  const selectedState=stateCode&&/^[A-Z]{2}$/.test(stateCode)?stateCode:null;
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
  if(!lock.rows[0].locked){lockClient.release();return {skipped:true,reason:'A sync is already running.'};}
- const started=new Date();const scanController=new AbortController();activeFmcsaAbortController=scanController;let imported=0,censusRows=0,authorityRows=0,historyRows=0,matchedCensusRows=0,invalidMcDockets=0,historyDateRows=0,dotSampleCount=0,dotSampleMatches=0;
+ const started=new Date();const scanController=new AbortController();activeFmcsaAbortController=scanController;let imported=0,censusRows=0,matchedCensusRows=0;
  try{
-  // Build only the compact join indexes first, one 1,000-row JSON page at a time.
-  const authByDot=new Map();
-  await updateFmcsaSyncJob('running','Step 1/3: Downloading active MC property authority...',null,null);
-  console.log('FMCSA progress: starting active MC property authority dataset.');
-  await socrataEach(FMCSA.authority,"upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%' AND upper(op_auth_status) = 'ACTIVE'",
-   "docket_number,usdot_number,op_auth_type,op_auth_status","docket_number",null,async rows=>{
-    authorityRows+=rows.length;
-    for(const a of rows){
-     const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket);
-     if(!dot)continue;
-     if(!mc){invalidMcDockets++;continue;}
-     const arr=authByDot.get(dot)||[];arr.push({docket,mc,status:a.op_auth_status||'UNKNOWN'});authByDot.set(dot,arr);
-    }
-   },async(total,page)=>{const stage='Step 1/3: MC authority rows received: '+total+'; matched DOTs: '+authByDot.size;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
-  if(!authorityRows||!authByDot.size)throw Error('FMCSA motor-carrier authority baseline empty. Existing records were left untouched.');
-  const joinCheck=await diagnoseAuthorityCensusJoin(authByDot);
-  dotSampleCount=joinCheck.sampled;dotSampleMatches=joinCheck.matches;
-  const joinStage='Step 1/3: Authority rows '+authorityRows+'; DOT keys '+authByDot.size+'; Census sample matches '+dotSampleMatches+'/'+dotSampleCount;
-  console.log('FMCSA join preflight:',joinStage);
-  await updateFmcsaSyncJob('running',joinStage,null,null);
-  if(!dotSampleMatches)throw Error('FMCSA DOT join preflight found 0 Census matches for '+dotSampleCount+' sampled active-authority DOT numbers. No carrier records were changed. Check FMCSA source field values before running the full Census scan.');
-  const startByDocket=new Map();
-  await updateFmcsaSyncJob('running','Step 2/3: Downloading authority history...',null,null);
-  console.log('FMCSA progress: starting authority history dataset.');
-  await socrataEach(FMCSA.history,"upper(reason) = 'GRANTED' AND upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%'",
-   "docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number",async rows=>{
-    historyRows+=rows.length;
-    for(const h of rows){
-     const d=normalizeMcDocket(h.docket_number),iso=normalizeAuthorityDate(h.authority_start_date);
-     if(!d||!iso)continue;historyDateRows++;
-     if(!startByDocket.has(d)||iso<startByDocket.get(d))startByDocket.set(d,iso);
-    }
-   },async(total,page)=>{const stage='Step 2/3: Authority history rows received: '+total+'; dates matched: '+startByDocket.size;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
+  let referenceData=sharedReferenceData;
+  if(!referenceData){
+   let authorityRows=0,historyRows=0,invalidMcDockets=0,historyDateRows=0,dotSampleCount=0,dotSampleMatches=0;
+   const authByDot=new Map();
+   await updateFmcsaSyncJob('running','Step 1/3: Downloading active MC property authority...',null,null);
+   console.log('FMCSA progress: starting active MC property authority dataset.');
+   await socrataEach(FMCSA.authority,"upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%' AND upper(op_auth_status) = 'ACTIVE'",
+    "docket_number,usdot_number,op_auth_type,op_auth_status","docket_number",null,async rows=>{
+     authorityRows+=rows.length;
+     for(const a of rows){
+      const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket);
+      if(!dot)continue;
+      if(!mc){invalidMcDockets++;continue;}
+      const arr=authByDot.get(dot)||[];arr.push({docket,mc,status:a.op_auth_status||'UNKNOWN'});authByDot.set(dot,arr);
+     }
+    },async(total,page)=>{const stage='Step 1/3: MC authority rows received: '+total+'; matched DOTs: '+authByDot.size;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
+   if(!authorityRows||!authByDot.size)throw Error('FMCSA motor-carrier authority baseline empty. Existing records were left untouched.');
+   const joinCheck=await diagnoseAuthorityCensusJoin(authByDot);
+   dotSampleCount=joinCheck.sampled;dotSampleMatches=joinCheck.matches;
+   const joinStage='Step 1/3: Authority rows '+authorityRows+'; DOT keys '+authByDot.size+'; Census sample matches '+dotSampleMatches+'/'+dotSampleCount;
+   console.log('FMCSA join preflight:',joinStage);
+   await updateFmcsaSyncJob('running',joinStage,null,null);
+   if(!dotSampleMatches)throw Error('FMCSA DOT join preflight found 0 Census matches for '+dotSampleCount+' sampled active-authority DOT numbers. No carrier records were changed. Check FMCSA source field values before running the full Census scan.');
+   const startByDocket=new Map();
+   await updateFmcsaSyncJob('running','Step 2/3: Downloading authority history...',null,null);
+   console.log('FMCSA progress: starting authority history dataset.');
+   await socrataEach(FMCSA.history,"upper(reason) = 'GRANTED' AND upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%'",
+    "docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number",async rows=>{
+     historyRows+=rows.length;
+     for(const h of rows){
+      const d=normalizeMcDocket(h.docket_number),iso=normalizeAuthorityDate(h.authority_start_date);
+      if(!d||!iso)continue;historyDateRows++;
+      if(!startByDocket.has(d)||iso<startByDocket.get(d))startByDocket.set(d,iso);
+     }
+    },async(total,page)=>{const stage='Step 2/3: Authority history rows received: '+total+'; dates matched: '+startByDocket.size;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
+   referenceData={authByDot,startByDocket,authorityRows,historyRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches};
+  }
+  const {authByDot,startByDocket,authorityRows,historyRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches}=referenceData;
   const seenMcNumbers=new Set(),batch=[];
   const flush=async()=>{
    if(!batch.length)return;
@@ -187,7 +192,7 @@ async function runFmcsaSync(stateCode=null){
   console.log('FMCSA progress: finalizing imported records:',imported);
   if(censusRows){if(selectedState)await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1 AND UPPER(state)=$2",[started,selectedState]);else await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);}else console.log('No Census records returned for '+selectedState+'; existing state records were left unchanged.');
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:censusRows,authority_rows:authorityRows,history_rows:historyRows,started_at:started.toISOString()})]);
-  return {ok:true,state:selectedState||'ALL',imported,censusRows,authorityRows,historyRows,matchedCensusRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches};
+  return {ok:true,state:selectedState||'ALL',imported,censusRows,authorityRows,historyRows,matchedCensusRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches,...(returnReferenceData?{referenceData}: {})};
  }finally{if(activeFmcsaAbortController===scanController)activeFmcsaAbortController=null;try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
 }
 async function scheduledScan(){
@@ -209,8 +214,10 @@ async function scheduledScan(){
    await assertFmcsaNotStopping();
    const state=states[i];
    await updateFmcsaSyncJob('running','Daily state scan '+(i+1)+'/50: '+state+' — starting.',{dailyStateQueue:{nextIndex:i,completedStates:completed,startedAt}},null);
-   const result=await runFmcsaSync(state);
+   let referenceData=null;
+   const result=await runFmcsaSync(state,referenceData,!referenceData);
    if(result.skipped)throw Error('State '+state+' was skipped because another FMCSA scan holds the database lock.');
+   if(result.referenceData)referenceData=result.referenceData;
    completed.push(state);
    await updateFmcsaSyncJob('running','Daily state scan '+(i+1)+'/50 complete: '+state+'. Next: '+(states[i+1]||'all states complete')+'.',{dailyStateQueue:{nextIndex:i+1,completedStates:completed,startedAt}},null);
   }
