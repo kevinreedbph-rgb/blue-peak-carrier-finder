@@ -3,7 +3,7 @@ const express=require('express'), session=require('express-session'), PgSession=
 const {Pool}=require('pg'), bcrypt=require('bcryptjs'), crypto=require('crypto'), cron=require('node-cron'), {parse}=require('csv-parse/sync'), helmet=require('helmet');
 const app=express(), pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.NODE_ENV==='production'?{rejectUnauthorized:false}:false});
 app.set('trust proxy',1); app.use(helmet({contentSecurityPolicy:false})); app.use(express.json({limit:'16mb'})); app.use(session({store:new PgSession({pool,createTableIfMissing:true}),secret:process.env.SESSION_SECRET||'change-this-secret',resave:false,saveUninitialized:false,cookie:{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',maxAge:43200000}})); app.use(express.static(__dirname));app.get('/',(req,res)=>res.sendFile(__dirname+'/index.html')); 
-async function init(){await pool.query(`CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT,role TEXT NOT NULL CHECK(role IN('admin','member')),active BOOLEAN NOT NULL DEFAULT TRUE,access_expires_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),last_login_at TIMESTAMPTZ,expiry_count INT DEFAULT 0); CREATE TABLE IF NOT EXISTS access_keys(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,key_hash TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS carriers(id BIGSERIAL PRIMARY KEY,mc_number TEXT UNIQUE,dot_number TEXT,legal_name TEXT,operating_status TEXT,state TEXT,city TEXT,phone TEXT,email TEXT,equipment TEXT,authority_start_date DATE,source_updated_at TIMESTAMPTZ,company_officer_1 TEXT,company_officer_2 TEXT,total_drivers INTEGER,truck_units INTEGER,general_freight BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE IF NOT EXISTS activity_logs(id BIGSERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE SET NULL,email TEXT,action TEXT,details JSONB DEFAULT '{}'::jsonb,created_at TIMESTAMPTZ DEFAULT NOW());`);
+async function init(){await pool.query(`CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT,role TEXT NOT NULL CHECK(role IN('admin','member')),active BOOLEAN NOT NULL DEFAULT TRUE,access_expires_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),last_login_at TIMESTAMPTZ,expiry_count INT DEFAULT 0); CREATE TABLE IF NOT EXISTS access_keys(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,key_hash TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS carriers(id BIGSERIAL PRIMARY KEY,mc_number TEXT UNIQUE,dot_number TEXT,legal_name TEXT,operating_status TEXT,state TEXT,city TEXT,phone TEXT,email TEXT,equipment TEXT,authority_start_date DATE,source_updated_at TIMESTAMPTZ,company_officer_1 TEXT,company_officer_2 TEXT,total_drivers INTEGER,truck_units INTEGER,general_freight BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE IF NOT EXISTS activity_logs(id BIGSERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE SET NULL,email TEXT,action TEXT,details JSONB DEFAULT '{}'::jsonb,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS fmcsa_sync_jobs(id INT PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,stage TEXT,started_at TIMESTAMPTZ,finished_at TIMESTAMPTZ,result JSONB,error TEXT);`);
 await pool.query(`ALTER TABLE carriers ADD COLUMN IF NOT EXISTS company_officer_1 TEXT, ADD COLUMN IF NOT EXISTS company_officer_2 TEXT, ADD COLUMN IF NOT EXISTS total_drivers INTEGER, ADD COLUMN IF NOT EXISTS truck_units INTEGER, ADD COLUMN IF NOT EXISTS general_freight BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ`); await pool.query(`UPDATE carriers SET created_at='-infinity'::timestamptz WHERE created_at IS NULL`); await pool.query(`ALTER TABLE carriers ALTER COLUMN created_at SET DEFAULT NOW(), ALTER COLUMN created_at SET NOT NULL`); const email=(process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com').toLowerCase(), pw=process.env.ADMIN_PASSWORD; const r=await pool.query('SELECT id FROM users WHERE email=$1',[email]); if(!r.rowCount&&pw) await pool.query("INSERT INTO users(email,password_hash,role) VALUES($1,$2,'admin')",[email,await bcrypt.hash(pw,12)]); else if(!r.rowCount) console.warn('Set ADMIN_PASSWORD to bootstrap the admin account.');}
 const auth=(q,s,n)=>q.session.user?n():s.status(401).json({error:'Please log in.'}); const admin=(q,s,n)=>q.session.user?.role==='admin'?n():s.status(403).json({error:'Admin access required.'});
 async function log(q,action,details={}){await pool.query('INSERT INTO activity_logs(user_id,email,action,details) VALUES($1,$2,$3,$4)',[q.session.user?.id||null,q.session.user?.email||null,action,JSON.stringify(details)]);} const safe=u=>({id:u.id,email:u.email,role:u.role,active:u.active,access_expires_at:u.access_expires_at,last_login_at:u.last_login_at,expiry_count:u.expiry_count});
@@ -50,8 +50,9 @@ async function socrataRows(dataset,where,select,order,group){
  return all;
 }
 async function runFmcsaSync(){
- const lock=await pool.query("SELECT pg_try_advisory_lock(74025126) AS locked");
- if(!lock.rows[0].locked)return {skipped:true,reason:'A sync is already running.'};
+ const lockClient=await pool.connect();
+ const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
+ if(!lock.rows[0].locked){lockClient.release();return {skipped:true,reason:'A sync is already running.'};}
  const started=new Date();let imported=0;
  try{
   const [census,authorities,history]=await Promise.all([
@@ -106,7 +107,7 @@ async function runFmcsaSync(){
   await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:census.length,authority_rows:authorities.length,history_rows:history.length,started_at:started.toISOString()})]);
   return {ok:true,imported,censusRows:census.length,authorityRows:authorities.length,historyRows:history.length};
- }finally{await pool.query("SELECT pg_advisory_unlock(74025126)");}
+ }finally{try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
 }
 async function scheduledScan(){
  try{
@@ -114,9 +115,29 @@ async function scheduledScan(){
   const result=await runFmcsaSync();console.log('FMCSA sync result:',result);
  }catch(e){console.error('FMCSA sync error:',e.message);}
 }
+async function updateFmcsaSyncJob(status,stage,result,error){
+ await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,$1,$2,CASE WHEN $1='running' THEN NOW() ELSE NULL END,CASE WHEN $1 IN ('completed','failed') THEN NOW() ELSE NULL END,$3,$4) ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status,stage=EXCLUDED.stage,finished_at=EXCLUDED.finished_at,result=EXCLUDED.result,error=EXCLUDED.error",
+ [status,stage||null,result?JSON.stringify(result):null,error||null]);
+}
+app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
+ const r=await pool.query("SELECT status,stage,started_at,finished_at,result,error FROM fmcsa_sync_jobs WHERE id=1");
+ s.json(r.rows[0]||{status:'idle',stage:'No scan has been started.'});
+})));
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
- try{const result=await runFmcsaSync();s.json(result);}
- catch(e){console.error('Manual FMCSA sync failed:',e);s.status(502).json({error:'FMCSA sync failed. Check server logs.',detail:e.message});}
+ const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running','Starting FMCSA scan...',NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting FMCSA scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status <> 'running' OR fmcsa_sync_jobs.started_at < NOW()-INTERVAL '30 minutes' RETURNING id");
+ if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'running',stage:'Scan already running.'});}
+ s.status(202).json({status:'running',stage:'FMCSA scan started in the background.'});
+ setImmediate(async()=>{
+  try{
+   await updateFmcsaSyncJob('running','Downloading and matching FMCSA datasets...',null,null);
+   const result=await runFmcsaSync();
+   if(result.skipped){await updateFmcsaSyncJob('failed','Scan could not acquire the database lock.',null,result.reason);return;}
+   await updateFmcsaSyncJob('completed','FMCSA scan completed.',result,null);
+  }catch(e){
+   console.error('Background FMCSA sync failed:',e);
+   await updateFmcsaSyncJob('failed','FMCSA scan failed.',null,e.message).catch(dbError=>console.error('Could not save FMCSA job failure:',dbError));
+  }
+ });
 })));
 cron.schedule(process.env.FMCSA_CRON||'0 5 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
 const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
