@@ -144,7 +144,7 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  s.status(202).json({status:'running',stage:'FMCSA scan started in the background.'});
  setImmediate(async()=>{
   try{
-   await updateFmcsaSyncJob('running','Downloading and matching FMCSA datasets...',null,null);
+   // runFmcsaSync writes its own detailed stage updates; do not overwrite them here.
    const result=await runFmcsaSync();
    if(result.skipped){await updateFmcsaSyncJob('failed','Scan could not acquire the database lock.',null,result.reason);return;}
    await updateFmcsaSyncJob('completed','FMCSA scan completed.',result,null);
