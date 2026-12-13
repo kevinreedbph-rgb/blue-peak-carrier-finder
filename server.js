@@ -149,93 +149,70 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    return {ok:true,state:selectedState,imported:0,censusRows,matchedCensusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note:'No eligible Census rows were returned; existing records were left untouched.'};
   }
   const chunks=(items,size)=>{const out=[];for(let i=0;i<items.length;i+=size)out.push(items.slice(i,i+size));return out;};
-  const dotChunks=chunks(Array.from(censusByDot.keys()),250),authByDot=new Map(),statusByMc=new Map();
-  await updateFmcsaSyncJob('running','Step 2/3: Checking active MC property authority for '+selectedState+' DOT numbers...',null,null);
+  const dotChunks=chunks(Array.from(censusByDot.keys()),250),authByDot=new Map();
+  await updateFmcsaSyncJob('running','Step 2/3: Checking MC property-authority dockets for '+selectedState+' DOT numbers...',null,null);
   for(let i=0;i<dotChunks.length;i++){
    const quotedDots=dotChunks[i].map(x=>"'"+x+"'").join(',');
    const where="upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND usdot_number IN ("+quotedDots+")";
    await socrataEach(FMCSA.authority,where,"docket_number,usdot_number,op_auth_type,op_auth_status","docket_number",null,async rows=>{
     authorityRows+=rows.length;
     for(const a of rows){
-     const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket),status=String(a.op_auth_status||'UNKNOWN').trim();
+     const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket);
      if(!dot||!censusByDot.has(dot))continue;
      if(!mc){invalidMcDockets++;continue;}
-     // Motus All With History can contain duplicate rows for one docket.
-     // Never let a later ACTIVE duplicate overwrite a Pending/Inactive row.
-     const priorMcStatus=statusByMc.get(mc);
-     if(!priorMcStatus)statusByMc.set(mc,status.toUpperCase());
-     else if(priorMcStatus!==status.toUpperCase())statusByMc.set(mc,priorMcStatus==='ACTIVE'?status.toUpperCase():(status.toUpperCase()==='ACTIVE'?priorMcStatus:'CONFLICT'));
      const arr=authByDot.get(dot)||[];
-     const existing=arr.find(x=>x.docket===docket);
-     if(!existing)arr.push({docket,mc,status:status.toUpperCase()});
-     else if(existing.status!==status.toUpperCase())existing.status=existing.status==='ACTIVE'?status.toUpperCase():(status.toUpperCase()==='ACTIVE'?existing.status:'CONFLICT');
+     if(!arr.some(x=>x.docket===docket))arr.push({docket,mc});
      authByDot.set(dot,arr);
     }
    });
-   const stage='Step 2/3: Authority batches '+(i+1)+'/'+dotChunks.length+'; active property authority rows: '+authorityRows;
+   const stage='Step 2/3: Authority batches '+(i+1)+'/'+dotChunks.length+'; property-authority rows: '+authorityRows;
    await updateFmcsaSyncJob('running',stage,null,null);
   }
-  // A successful empty or pending-only Motus result is meaningful: it must not leave
-  // an older ACTIVE flag in our database for an authority that FMCSA now marks Pending/Inactive.
-  const nonActiveEntries=Array.from(statusByMc.entries()).filter(([,status])=>String(status).toUpperCase()!=='ACTIVE');
+  // The authority and history feeds contain multiple rows per carrier/docket.
+  // Resolve the current status per docket from its latest dated history event,
+  // rather than allowing a pending secondary docket to downgrade an active MC.
+  const docketSet=new Set();
+  for(const arr of authByDot.values())for(const a of arr)docketSet.add(a.docket);
+  const docketChunks=chunks(Array.from(docketSet),250),startByDocket=new Map(),latestHistoryByDocket=new Map();
+  await updateFmcsaSyncJob('running','Step 3/3: Resolving latest authority status and original Granted dates for '+selectedState+'...',null,null);
+  for(let i=0;i<docketChunks.length;i++){
+   const quotedDockets=docketChunks[i].map(x=>"'"+x.replace(/'/g,"''")+"'").join(',');
+   const where="upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND docket_number IN ("+quotedDockets+")";
+   await socrataEach(FMCSA.history,where,"docket_number,op_auth_status,reason,status_change_date","docket_number,status_change_date",null,async rows=>{
+    historyRows+=rows.length;
+    for(const h of rows){
+     const docket=String(h.docket_number||'').trim().toUpperCase(),iso=normalizeAuthorityDate(h.status_change_date);
+     if(!docket||!iso)continue;
+     historyDateRows++;
+     const status=String(h.op_auth_status||'').trim().toUpperCase(),reason=String(h.reason||'').trim().toUpperCase();
+     let current=latestHistoryByDocket.get(docket);
+     if(!current){current={latestDate:iso,latestStatus:status,latestConflict:false,firstGrantDate:null};latestHistoryByDocket.set(docket,current);}
+     if(reason==='GRANTED'&&status==='ACTIVE'&&(!current.firstGrantDate||iso<current.firstGrantDate))current.firstGrantDate=iso;
+     if(iso>current.latestDate){current.latestDate=iso;current.latestStatus=status;current.latestConflict=false;}
+     else if(iso===current.latestDate&&status!==current.latestStatus){current.latestConflict=true;}
+    }
+   });
+   const stage='Step 3/3: History batches '+(i+1)+'/'+docketChunks.length+'; dockets with history: '+latestHistoryByDocket.size+'; grant dates matched: '+Array.from(latestHistoryByDocket.values()).filter(x=>x.firstGrantDate).length;
+   await updateFmcsaSyncJob('running',stage,null,null);
+  }
+  for(const [docket,event] of latestHistoryByDocket)if(event.firstGrantDate)startByDocket.set(docket,event.firstGrantDate);
+  if(docketSet.size&&(!historyRows||!historyDateRows))throw Error('No valid operating-authority history rows matched the selected state. Existing ACTIVE records were left unchanged.');
+  const activeMcNumbers=new Set(),latestNonActiveByMc=new Map();
+  for(const arr of authByDot.values())for(const a of arr){
+   const event=latestHistoryByDocket.get(a.docket);
+   if(!event)continue;
+   if(!event.latestConflict&&event.latestStatus==='ACTIVE'){activeMcNumbers.add(a.mc);continue;}
+   const status=event.latestConflict?'CONFLICT':event.latestStatus;
+   const prior=latestNonActiveByMc.get(a.mc);
+   if(!prior||event.latestDate>prior.latestDate)latestNonActiveByMc.set(a.mc,{latestDate:event.latestDate,status});
+   else if(event.latestDate===prior.latestDate&&status!==prior.status)prior.status='CONFLICT';
+  }
+  const nonActiveEntries=Array.from(latestNonActiveByMc.entries()).filter(([mc])=>!activeMcNumbers.has(mc)).map(([mc,event])=>[mc,event.status]);
   for(const part of chunks(nonActiveEntries,250)){
    if(!part.length)continue;
    const mcNumbers=part.map(x=>x[0]),statuses=part.map(x=>x[1]);
    await pool.query("UPDATE carriers AS c SET operating_status=v.status,general_freight=FALSE,zero_day_verified=FALSE,source_updated_at=NOW() FROM unnest($1::text[],$2::text[]) AS v(mc,status) WHERE c.mc_number=v.mc AND UPPER(c.state)=$3",[mcNumbers,statuses,selectedState]);
   }
-  const docketSet=new Set();
-  for(const arr of authByDot.values())for(const a of arr)if(String(a.status).toUpperCase()==='ACTIVE')docketSet.add(a.docket);
-  const docketChunks=chunks(Array.from(docketSet),250),startByDocket=new Map();
-  await updateFmcsaSyncJob('running','Step 3/3: Looking up original Granted dates for '+selectedState+' MC authorities...',null,null);
-  const latestHistoryByDocket=new Map();
-  for(let i=0;i<docketChunks.length;i++){
-   const quotedDockets=docketChunks[i].map(x=>"'"+x.replace(/'/g,"''")+"'").join(',');
-   if(mode==='today'){
-    // Zero Days must prove that the latest authority event itself is an initial GRANTED event.
-    // Checking only an older GRANTED row can incorrectly revive a docket later put on hold,
-    // suspended, withdrawn, or left pending in the authority history.
-    const where="upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND docket_number IN ("+quotedDockets+")";
-    await socrataEach(FMCSA.history,where,"docket_number,op_auth_status,reason,status_change_date","docket_number,status_change_date",null,async rows=>{
-     historyRows+=rows.length;
-     for(const h of rows){
-      const docket=String(h.docket_number||'').trim().toUpperCase(),iso=normalizeAuthorityDate(h.status_change_date);
-      if(!docket||!iso)continue;
-      historyDateRows++;
-      const status=String(h.op_auth_status||'').trim().toUpperCase(),reason=String(h.reason||'').trim().toUpperCase();
-      const current=latestHistoryByDocket.get(docket);
-      if(!current||iso>current.latestDate){
-       const priorGrantDate=current?.firstGrantDate||null;
-       const thisGrantDate=reason==='GRANTED'&&status==='ACTIVE'?iso:null;
-       const firstGrantDate=priorGrantDate&&thisGrantDate?(priorGrantDate<thisGrantDate?priorGrantDate:thisGrantDate):(priorGrantDate||thisGrantDate);
-       latestHistoryByDocket.set(docket,{latestDate:iso,latestStatus:status,latestReason:reason,latestConflict:false,firstGrantDate});
-      }else if(iso===current.latestDate){
-       if(status!==current.latestStatus||reason!==current.latestReason)current.latestConflict=true;
-       if(reason==='GRANTED'&&status==='ACTIVE'&&(!current.firstGrantDate||iso<current.firstGrantDate))current.firstGrantDate=iso;
-      }
-      const latest=latestHistoryByDocket.get(docket);
-      if(reason==='GRANTED'&&status==='ACTIVE'&&(!latest.firstGrantDate||iso<latest.firstGrantDate))latest.firstGrantDate=iso;
-     }
-    });
-    for(const [docket,event] of latestHistoryByDocket){
-     if(docketChunks[i].includes(docket)&&event.firstGrantDate)startByDocket.set(docket,event.firstGrantDate);
-    }
-   }else{
-    // Preserve the established Last 5 Months grant-date behavior.
-    const where="upper(op_auth_status) = 'ACTIVE' AND upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND upper(reason) = 'GRANTED' AND docket_number IN ("+quotedDockets+")";
-    await socrataEach(FMCSA.history,where,"docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number",async rows=>{
-     historyRows+=rows.length;
-     for(const h of rows){
-      const docket=String(h.docket_number||'').trim().toUpperCase(),iso=normalizeAuthorityDate(h.authority_start_date);
-      if(!docket||!iso)continue;
-      historyDateRows++;
-      if(!startByDocket.has(docket)||iso<startByDocket.get(docket))startByDocket.set(docket,iso);
-     }
-    });
-   }
-   const stage='Step 3/3: Grant-date batches '+(i+1)+'/'+docketChunks.length+'; grant dates matched: '+startByDocket.size;
-   await updateFmcsaSyncJob('running',stage,null,null);
-  }
-  if(docketSet.size&&(!historyRows||!historyDateRows))throw Error('No valid original Granted authority-history dates matched the selected state. Existing ACTIVE records were left unchanged.');
   const batch=[],seenMcNumbers=new Set();
   const flush=async()=>{
    if(!batch.length)return;
@@ -248,24 +225,21 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const authorities=authByDot.get(dot)||[];
    if(authorities.length)matchedCensusRows++;
    for(const a of authorities){
-    // Require every Motus row seen for this MC to agree it is ACTIVE.
-    // Any duplicate Pending/Inactive/ambiguous status fails closed.
-    if(String(a.status).toUpperCase()!=='ACTIVE'||statusByMc.get(a.mc)!=='ACTIVE')continue;
+    // A carrier is eligible when this specific property docket is currently ACTIVE.
+    // Other pending/inactive dockets belonging to the same MC must not suppress it.
+    const latest=latestHistoryByDocket.get(a.docket);
+    if(!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE')continue;
     if(seenMcNumbers.has(a.mc))continue;
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
     const grantDay=String(originalGrantDate).slice(0,10);
-    if(mode==='today'){
-     const latest=latestHistoryByDocket.get(a.docket);
-     if(!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE'||latest.latestReason!=='GRANTED'||latest.latestDate!==grantDay)continue;
-    }
     const todayUs=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),todayUtc=new Date().toISOString().slice(0,10);
-    const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
     if(mode==='today'&&grantDay!==todayUs)continue;
+    const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
     if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
     if(mode==='today')todayVerifiedMcNumbers.add(a.mc);
-    batch.push([a.mc,dot,x.legal_name||null,a.status||'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,(x.truck_units!==undefined&&x.truck_units!==null&&String(x.truck_units).trim()!==''?Number(x.truck_units):null),true]);
+    batch.push([a.mc,dot,x.legal_name||null,'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,(x.truck_units!==undefined&&x.truck_units!==null&&String(x.truck_units).trim()!==''?Number(x.truck_units):null),true]);
     if(batch.length>=500)await flush();
    }
   }
