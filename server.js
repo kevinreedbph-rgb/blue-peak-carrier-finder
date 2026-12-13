@@ -186,10 +186,10 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
      historyDateRows++;
      const status=String(h.op_auth_status||'').trim().toUpperCase(),reason=String(h.reason||'').trim().toUpperCase();
      let current=latestHistoryByDocket.get(docket);
-     if(!current){current={latestDate:iso,latestStatus:status,latestConflict:false,firstGrantDate:null};latestHistoryByDocket.set(docket,current);}
+     if(!current){current={latestDate:iso,latestStatus:status,latestReason:reason,latestConflict:false,firstGrantDate:null};latestHistoryByDocket.set(docket,current);}
      if(reason==='GRANTED'&&status==='ACTIVE'&&(!current.firstGrantDate||iso<current.firstGrantDate))current.firstGrantDate=iso;
-     if(iso>current.latestDate){current.latestDate=iso;current.latestStatus=status;current.latestConflict=false;}
-     else if(iso===current.latestDate&&status!==current.latestStatus){current.latestConflict=true;}
+     if(iso>current.latestDate){current.latestDate=iso;current.latestStatus=status;current.latestReason=reason;current.latestConflict=false;}
+     else if(iso===current.latestDate&&(status!==current.latestStatus||reason!==current.latestReason)){current.latestConflict=true;}
     }
    });
    const stage='Step 3/3: History batches '+(i+1)+'/'+docketChunks.length+'; dockets with history: '+latestHistoryByDocket.size+'; grant dates matched: '+Array.from(latestHistoryByDocket.values()).filter(x=>x.firstGrantDate).length;
@@ -234,7 +234,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     if(!originalGrantDate){missingGrantDate++;continue;}
     const grantDay=String(originalGrantDate).slice(0,10);
     const todayUs=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),todayUtc=new Date().toISOString().slice(0,10);
-    if(mode==='today'&&grantDay!==todayUs)continue;
+    if(mode==='today'&&(grantDay!==todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED'))continue;
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
     if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
