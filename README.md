@@ -12,13 +12,13 @@ A Node.js/Express + PostgreSQL carrier lead dashboard. The app serves the dashbo
 - New Leads, Already Called, and All Leads views.
 - Copy controls for company name, phone, and email.
 - Admin activity and search audit views.
-- FMCSA import from the official public DOT data portal, using the Company Census, active property authority, and authority history datasets.
-- FMCSA scan requires exactly one valid US state. All-state scans are disabled. A scan updates/deactivates records only for the selected state; empty census results do not deactivate existing records.
-- Daily automatic scan is skipped unless `FMCSA_SCHEDULED_STATE` is configured to one valid state code.
+- FMCSA import uses the daily Company Census File plus the modern Motus Carrier - All With History and Motus AuthHist - All With History datasets for current authority status and original grant dates.
+- Manual admin scanning supports one selected state or all 50 states. Each state is processed sequentially; the admin can monitor progress and stop a running scan.
+- Daily automatic refresh runs sequentially across all 50 states at `FMCSA_CRON` (default `0 5 * * *`, America/New_York). Set `FMCSA_SYNC_ENABLED=false` to disable it.
 
 ## Carrier eligibility logic
 
-The FMCSA scan joins the active Company Census records to active Motor Carrier of Property authority records, uses authority-history grant events for the original property-authority grant date, and filters for general freight and 1–2 truck units. The dashboard's default MC-age filter uses the authority grant date from the last five calendar months, not the census/import date. Reactivating an old authority does not reset its earliest grant date.
+The FMCSA scan joins active general-freight Company Census records to current ACTIVE Motor Carrier of Property authority rows in the Motus Carrier dataset, and uses the Motus AuthHist `GRANTED` event for the original property-authority grant date. Pending, inactive, withdrawn, or other non-active Motus statuses are reconciled so an older ACTIVE database row is not left searchable. The dashboard's MC-age filter uses the authority grant date, not the census/import date. Reactivating an old authority does not reset its earliest grant date. Zero Days is verified against Motus current authority status; the public data is a daily snapshot, not a real-time guarantee.
 
 FMCSA public records may not include an email or equipment subtype for every carrier. The current import does not infer trailer/equipment types such as Dry Van, Reefer, Hotshot, Flatbed, Power Only, or Step Deck from the number of trucks. The equipment filter is therefore only useful where a verified equipment value has been supplied; it must not be treated as a reliable FMCSA-derived equipment classification.
 
@@ -55,7 +55,7 @@ If `FMCSA_SCHEDULED_STATE` is absent or invalid, the scheduled task safely skips
 
 - Live Railway deployment, environment variables, database health, and production logs cannot be confirmed from GitHub alone.
 - Payment methods shown in the dashboard are informational; there is no connected checkout or automatic payment reconciliation.
-- FMCSA data is a daily public snapshot, not a real-time guarantee. Contact fields and some carrier-provided attributes can be missing.
+- FMCSA data is a daily public snapshot, not a real-time guarantee. The Company Census File is generated from a database that is about 24 hours old; Motus operating-authority datasets are updated daily. Contact fields and some carrier-provided attributes can be missing.
 - Equipment subtype data (for example dry van vs. reefer) is not reliably present in the current import.
 - A production security review, backups, monitoring, and operational testing should be completed before relying on the service for business-critical workflows.
 
