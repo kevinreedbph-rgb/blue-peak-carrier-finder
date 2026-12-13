@@ -235,13 +235,19 @@ app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
 })));
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const requestedState=String(q.body?.state||'').trim().toUpperCase();if(requestedState&&!/^[A-Z]{2}$/.test(requestedState))return s.status(400).json({error:'Choose a valid two-letter state code.'});
+ if(!requestedState){
+  const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");
+  if(['running','stopping'].includes(current.rows[0]?.status))return s.json(current.rows[0]);
+  s.status(202).json({status:'running',stage:'Daily sequential scan of all 50 states queued.'});
+  setImmediate(()=>scheduledScan().catch(e=>console.error('Manual 50-state queue failed:',e)));
+  return;
+ }
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running','Starting FMCSA scan...',NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting FMCSA scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
  if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'running',stage:'Scan already running.'});}
- s.status(202).json({status:'running',stage:'FMCSA scan started in the background for '+(requestedState||'all states')+'.'});
+ s.status(202).json({status:'running',stage:'FMCSA scan started in the background for '+requestedState+'.'});
  setImmediate(async()=>{
   try{
-   // runFmcsaSync writes its own detailed stage updates; do not overwrite them here.
-   const result=await runFmcsaSync(requestedState||null);
+   const result=await runFmcsaSync(requestedState);
    if(result.skipped){await updateFmcsaSyncJob('failed','Scan could not acquire the database lock.',null,result.reason);return;}
    await updateFmcsaSyncJob('completed','FMCSA scan completed.',result,null);
   }catch(e){
