@@ -212,7 +212,6 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const mcNumbers=part.map(x=>x[0]),statuses=part.map(x=>x[1]);
    await pool.query("UPDATE carriers AS c SET operating_status=v.status,general_freight=FALSE,zero_day_verified=FALSE,source_updated_at=NOW() FROM unnest($1::text[],$2::text[]) AS v(mc,status) WHERE c.mc_number=v.mc AND UPPER(c.state)=$3",[mcNumbers,statuses,selectedState]);
   }
-  if(docketSet.size&&(!historyRows||!historyDateRows))throw Error('No valid original Granted authority-history dates matched the selected state. Existing ACTIVE records were left unchanged.');
   const batch=[],seenMcNumbers=new Set();
   const flush=async()=>{
    if(!batch.length)return;
@@ -236,7 +235,6 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     const todayUs=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),todayUtc=new Date().toISOString().slice(0,10);
     if(mode==='today'&&grantDay!==todayUs)continue;
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
-    if(mode==='today'&&grantDay!==todayUs)continue;
     if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
     if(mode==='today')todayVerifiedMcNumbers.add(a.mc);
