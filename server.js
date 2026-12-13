@@ -57,9 +57,9 @@ async function runFmcsaSync(){
   const [census,authorities,history]=await Promise.all([
    // Fetch the active general-freight census first; apply the 1–2 truck-unit rule
    // locally because FMCSA publishes truck_units as text and source-side filters can be brittle.
-   socrataRows(FMCSA.census,"status_code = 'A' AND crgo_genfreight = 'X'",
+   socrataRows(FMCSA.census,"status_code = 'A' AND crgo_genfreight = 'X' AND truck_units IN ('1','2')",
     "dot_number,legal_name,phy_city,phy_state,phone,email_address,company_officer_1,company_officer_2,total_drivers,truck_units,crgo_genfreight","dot_number"),
-   socrataRows(FMCSA.authority,"upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%'",
+   socrataRows(FMCSA.authority,"upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%' AND upper(op_auth_status) = 'ACTIVE'",
     "docket_number,usdot_number,op_auth_type,op_auth_status","docket_number"),
    socrataRows(FMCSA.history,"upper(op_auth_status) = 'ACTIVE'",
     "docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number")
