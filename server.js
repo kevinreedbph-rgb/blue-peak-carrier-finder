@@ -56,8 +56,8 @@ async function runFmcsaSync(){
  const started=new Date();let imported=0;
  try{
   const [census,authorities,history]=await Promise.all([
-   // Fetch the active general-freight census first; apply the 1–2 truck-unit rule
-   // locally because FMCSA publishes truck_units as text and source-side filters can be brittle.
+   // Fetch active general-freight census records. truck_units is a text field in FMCSA;
+   // the source filter narrows the response and the local numeric check validates it again.
    socrataRows(FMCSA.census,"status_code = 'A' AND crgo_genfreight = 'X' AND truck_units IN ('1','2')",
     "dot_number,legal_name,phy_city,phy_state,phone,email_address,company_officer_1,company_officer_2,total_drivers,truck_units,crgo_genfreight","dot_number"),
    socrataRows(FMCSA.authority,"upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%' AND upper(op_auth_status) = 'ACTIVE'",
@@ -82,6 +82,7 @@ async function runFmcsaSync(){
    authByDot.set(dot,arr);
   }
   const batch=[];
+  const seenMcNumbers=new Set();
   const flush=async()=>{
    if(!batch.length)return;
    const vals=[],groups=[];let p=1;
@@ -96,8 +97,9 @@ async function runFmcsaSync(){
    const dot=String(x.dot_number||'').trim();if(!dot)continue;
    for(const a of (authByDot.get(dot)||[])){
     const mc=a.docket.replace(/\s+/g,'');
-    if(!/^MC\d+/.test(mc))continue;
+    if(!/^MC\d+/.test(mc)||seenMcNumbers.has(mc))continue;
     const trucks=Number(String(x.truck_units||'').trim());if(![1,2].includes(trucks))continue;
+    seenMcNumbers.add(mc);
     batch.push([mc,dot,x.legal_name||null,a.status||null,x.phy_state||null,x.phy_city||null,x.phone||null,x.email_address||null,null,startByDocket.get(a.docket)||null,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,trucks,true]);
     if(batch.length>=500)await flush();
    }
