@@ -114,6 +114,14 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   console.log('FMCSA Zero Days: cleared '+cleared.rowCount+' prior verification flags for '+selectedState+' on '+scanDate+' before refresh.');
  }
  try{
+  // FMCSA's legacy Socrata Authority/AuthHist feeds do not prove the current Motus status for post-May 14, 2026 applications.
+  // Until a supported Motus public-status integration is available, fail closed for Zero Days.
+  if(mode==='today'){
+   const note='Zero Days is temporarily paused: current Motus authority status cannot be independently verified from the legacy FMCSA feeds. No MCs were imported or marked verified. Use the Last 5 Months scan for non-Zero-Day leads.';
+   await updateFmcsaSyncJob('running',note,null,null);
+   console.warn('FMCSA Zero Days blocked for '+selectedState+': Motus status verification is not integrated.');
+   return {ok:true,state:selectedState,scanMode:mode,blocked:true,imported:0,censusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note};
+  }
   const censusByDot=new Map();
   const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND upper(phy_state) = '"+selectedState+"'";
   await updateFmcsaSyncJob('running','Step 1/3: Loading eligible active general-freight carriers in '+selectedState+' only...',null,null);
