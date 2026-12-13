@@ -106,26 +106,3 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
 })));
 cron.schedule(process.env.FMCSA_CRON||'0 5 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
 const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
-+p++).join(',')+')');vals.push(...x);}
-   await pool.query("INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,source_updated_at) VALUES "+groups.join(',')+" ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=EXCLUDED.phone,email=EXCLUDED.email,equipment=EXCLUDED.equipment,authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW()",vals);
-   imported+=batch.length;batch.length=0;
-  };
-  for(const x of census){
-   const dot=String(x.dot_number||'').trim();if(!dot)continue;
-   for(const a of (authByDot.get(dot)||[])){
-    const mc=a.docket.replace(/\s+/g,'');if(!/^MC\d+/.test(mc))continue;
-    const trucks=Number(x.truck_units);if(![1,2].includes(trucks))continue;
-    batch.push([mc,dot,x.legal_name||null,a.status||null,x.phy_state||null,x.phy_city||null,x.phone||null,x.email_address||null,null,startByDocket.get(a.docket)||null,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,trucks,true]);
-    if(batch.length>=500)await flush();
-   }
-  }
-  await flush();
-  await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);
-  await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:census.length,authority_rows:authorities.length,history_rows:history.length,started_at:started.toISOString()})]);
-  return {ok:true,imported,censusRows:census.length,authorityRows:authorities.length,historyRows:history.length};
- }finally{await pool.query("SELECT pg_advisory_unlock(74025126)");}
-}
-async function scheduledScan(){try{if(process.env.FMCSA_SYNC_ENABLED!=='true'){console.log('FMCSA sync is safely disabled; set FMCSA_SYNC_ENABLED=true after deployment validation.');return;}const result=await runFmcsaSync();console.log('FMCSA sync result:',result);}catch(e){console.error('FMCSA sync error:',e.message);}}
-app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{try{const result=await runFmcsaSync();s.json(result);}catch(e){console.error('Manual FMCSA sync failed:',e);s.status(502).json({error:'FMCSA sync failed. Check server logs.',detail:e.message});}})));
-if(process.env.FMCSA_CRON)cron.schedule(process.env.FMCSA_CRON,scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
-const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
