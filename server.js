@@ -94,8 +94,9 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
   if(rows.length<limit)break;
  }
 }
-async function runFmcsaSync(stateCode){
+async function runFmcsaSync(stateCode,scanMode='last-5-months'){
  const selectedState=String(stateCode||'').trim().toUpperCase();
+ const mode=scanMode==='today'?'today':'last-5-months';
  if(!US_STATE_CODES.has(selectedState))throw Error('A valid single US state is required. All-state scans are disabled.');
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
@@ -178,6 +179,11 @@ async function runFmcsaSync(stateCode){
     if(seenMcNumbers.has(a.mc))continue;
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
+    const grantDay=String(originalGrantDate).slice(0,10);
+    const todayUtc=new Date().toISOString().slice(0,10);
+    const fiveMonthsAgo=new Date();fiveMonthsAgo.setUTCMonth(fiveMonthsAgo.getUTCMonth()-5);
+    if(mode==='today'&&grantDay!==todayUtc)continue;
+    if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
     batch.push([a.mc,dot,x.legal_name||null,a.status||'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,Number(x.truck_units),true]);
     if(batch.length>=500)await flush();
@@ -185,15 +191,15 @@ async function runFmcsaSync(stateCode){
   }
   await flush();
   await assertFmcsaNotStopping();
-  if(imported>0){
+  if(imported>0&&mode==='last-5-months'){
    await updateFmcsaSyncJob('running','Finalizing '+selectedState+' records only...',null,null);
    await assertFmcsaNotStopping();
    await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1 AND UPPER(state)=$2",[started,selectedState]);
   }else{
    console.log('FMCSA: no active property-authority records imported for '+selectedState+'; existing records left untouched.');
   }
-  await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({state:selectedState,imported,census_rows:censusRows,matched_census_rows:matchedCensusRows,authority_rows:authorityRows,history_rows:historyRows,history_dates:historyDateRows,invalid_mc_dockets:invalidMcDockets,missing_original_grant_dates:missingGrantDate,started_at:started.toISOString()})]);
-  return {ok:true,state:selectedState,imported,censusRows,authorityRows,historyRows,matchedCensusRows,historyDateRows,invalidMcDockets,missingGrantDate};
+  await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({state:selectedState,scan_mode:mode,imported,census_rows:censusRows,matched_census_rows:matchedCensusRows,authority_rows:authorityRows,history_rows:historyRows,history_dates:historyDateRows,invalid_mc_dockets:invalidMcDockets,missing_original_grant_dates:missingGrantDate,started_at:started.toISOString()})]);
+  return {ok:true,state:selectedState,scanMode:mode,imported,censusRows,authorityRows,historyRows,matchedCensusRows,historyDateRows,invalidMcDockets,missingGrantDate};
  }finally{
   if(activeFmcsaAbortController===scanController)activeFmcsaAbortController=null;
   try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}
@@ -208,7 +214,7 @@ async function scheduledScan(){
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running',$1,NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage=EXCLUDED.stage,started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id",['Scheduled FMCSA scan for '+state+'.']);
  if(!claimed.rowCount)return;
  try{
-  const result=await runFmcsaSync(state);
+  const result=await runFmcsaSync(state,'last-5-months');
   if(result.skipped)throw Error(result.reason||'A scan is already running.');
   await updateFmcsaSyncJob('completed','Scheduled FMCSA scan completed for '+state+'.',result,null);
  }catch(e){
@@ -233,13 +239,14 @@ app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
 })));
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const requestedState=String(q.body?.state||'').trim().toUpperCase();
+ const requestedMode=q.body?.mode==='today'?'today':'last-5-months';
  if(!US_STATE_CODES.has(requestedState))return s.status(400).json({error:'Select exactly one valid US state. All-state scans are disabled.'});
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running','Starting FMCSA scan...',NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting FMCSA scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
  if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'running',stage:'Scan already running.'});}
- s.status(202).json({status:'running',stage:'FMCSA scan started for '+requestedState+' only.'});
+ s.status(202).json({status:'running',stage:'FMCSA '+requestedMode+' scan started for '+requestedState+' only.'});
  setImmediate(async()=>{
   try{
-   const result=await runFmcsaSync(requestedState);
+   const result=await runFmcsaSync(requestedState,requestedMode);
    if(result.skipped){await updateFmcsaSyncJob('failed','Scan could not acquire the database lock.',null,result.reason);return;}
    await updateFmcsaSyncJob('completed','FMCSA scan completed for '+requestedState+'.',result,null);
   }catch(e){
