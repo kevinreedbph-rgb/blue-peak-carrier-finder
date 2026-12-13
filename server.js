@@ -20,8 +20,9 @@ app.get('/api/admin/search-records',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.jso
 app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{let w=["UPPER(COALESCE(operating_status,''))='ACTIVE'","general_freight=TRUE","truck_units BETWEEN 1 AND 2"];let a=[];if(q.query.new_today==='1')w.push('created_at >= CURRENT_DATE');const add=(v,sql)=>{a.push(v);w.push(sql.replace('?',`$${a.length}`));};if(q.query.q){a.push('%'+q.query.q+'%');const n=a.length;w.push(`(legal_name ILIKE $${n} OR mc_number ILIKE $${n} OR dot_number ILIKE $${n} OR phone ILIKE $${n})`);}if(q.query.state)add(q.query.state.toUpperCase(),'UPPER(state)=?');if(q.query.equipment){const types=String(q.query.equipment).split(',').map(x=>x.trim()).filter(Boolean);if(types.length){a.push(types.map(x=>'%'+x+'%'));w.push(`EXISTS (SELECT 1 FROM unnest($${a.length}::text[]) AS t(pattern) WHERE equipment ILIKE t.pattern)`);}}if(q.query.date_from)add(q.query.date_from,'authority_start_date >= ?::date');if(q.query.date_to)add(q.query.date_to,'authority_start_date <= ?::date');if(q.query.age_days&&/^\d+-\d+$/.test(q.query.age_days)){const [min,max]=q.query.age_days.split('-').map(Number);a.push(max);w.push(`authority_start_date >= CURRENT_DATE - (${a.length} * INTERVAL '1 day')`);a.push(min);w.push(`authority_start_date <= CURRENT_DATE - (${a.length} * INTERVAL '1 day')`);}const r=await pool.query(`SELECT mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,(CURRENT_DATE-authority_start_date) AS mc_age_days FROM carriers WHERE ${w.join(' AND ')} ORDER BY authority_start_date DESC LIMIT 500`,a);await log(q,'carrier_search',{query:q.query,result_count:r.rowCount});s.json({carriers:r.rows,total:r.rowCount});}));
 app.post('/api/admin/import-csv',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{const csv=String(q.body.csv||'');if(!csv||csv.length>15*1024*1024)return s.status(400).json({error:'CSV required, maximum 15 MB.'});const rows=parse(csv,{columns:true,skip_empty_lines:true,relax_column_count:true}),c={mc:process.env.FMCSA_MC_COLUMN||'mc_number',dot:process.env.FMCSA_DOT_COLUMN||'dot_number',name:process.env.FMCSA_NAME_COLUMN||'legal_name',status:process.env.FMCSA_STATUS_COLUMN||'operating_status',state:process.env.FMCSA_STATE_COLUMN||'phy_state',city:process.env.FMCSA_CITY_COLUMN||'phy_city',phone:process.env.FMCSA_PHONE_COLUMN||'telephone',email:process.env.FMCSA_EMAIL_COLUMN||'email_address',equipment:process.env.FMCSA_EQUIPMENT_COLUMN||'equipment',authorityDate:process.env.FMCSA_AUTHORITY_DATE_COLUMN||'authority_start_date',officer1:process.env.FMCSA_OFFICER1_COLUMN||'company_officer_1',officer2:process.env.FMCSA_OFFICER2_COLUMN||'company_officer_2',drivers:process.env.FMCSA_DRIVERS_COLUMN||'total_drivers',trucks:process.env.FMCSA_TRUCKS_COLUMN||'truck_units',freight:process.env.FMCSA_FREIGHT_COLUMN||'crgo_genfreight'};let count=0;for(const x of rows){const mc=String(x[c.mc]||'').trim();if(!mc)continue;const freight=String(x[c.freight]||'').trim().toUpperCase();await pool.query(`INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,source_updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::date,$11,$12,NULLIF($13,'')::int,NULLIF($14,'')::int,$15,NOW()) ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=EXCLUDED.phone,email=EXCLUDED.email,equipment=EXCLUDED.equipment,authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW()`,[mc,x[c.dot]||null,x[c.name]||null,x[c.status]||null,x[c.state]||null,x[c.city]||null,x[c.phone]||null,x[c.email]||null,x[c.equipment]||null,String(x[c.authorityDate]||'').replace(/^(\\d{4})(\\d{2})(\\d{2})$/,'$1-$2-$3'),x[c.officer1]||null,x[c.officer2]||null,x[c.drivers]||null,x[c.trucks]||null,['X','Y','YES','TRUE','1'].includes(freight)]);count++;}await log(q,'csv_import',{count});s.json({imported:count,note:'Authority grant date must come from FMCSA authority history; ADD_DATE is not the MC authority date.'});})));
 const FMCSA={census:'az4n-8mr2',authority:'inys-ebih',history:'yu5v-wbh6'};
-async function socrataRows(dataset,where,select,order,group){
- let offset=0,all=[],limit=20000;
+async function socrataEach(dataset,where,select,order,group,onRows){
+ // Keep each parsed JSON page small; never accumulate an entire FMCSA dataset in memory.
+ let offset=0,limit=1000;
  for(;;){
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
   u.searchParams.set('$limit',String(limit));u.searchParams.set('$offset',String(offset));
@@ -29,7 +30,7 @@ async function socrataRows(dataset,where,select,order,group){
   if(select)u.searchParams.set('$select',select);
   if(order)u.searchParams.set('$order',order);
   if(group)u.searchParams.set('$group',group);
-  let r, lastError;
+  let r,lastError;
   for(let attempt=0;attempt<4;attempt++){
    try{
     r=await fetch(u,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:AbortSignal.timeout(60000)});
@@ -43,46 +44,43 @@ async function socrataRows(dataset,where,select,order,group){
   if(!r||!r.ok)throw lastError||Error('FMCSA request failed for '+dataset);
   const rows=await r.json();
   if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
-  all.push(...rows);
+  if(rows.length)await onRows(rows);
   if(rows.length<limit)break;
   offset+=rows.length;
  }
- return all;
 }
 async function runFmcsaSync(){
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
  if(!lock.rows[0].locked){lockClient.release();return {skipped:true,reason:'A sync is already running.'};}
- const started=new Date();let imported=0;
+ const started=new Date();let imported=0,censusRows=0,authorityRows=0,historyRows=0;
  try{
-  const [census,authorities,history]=await Promise.all([
-   // Fetch active general-freight census records. truck_units is a text field in FMCSA;
-   // the source filter narrows the response and the local numeric check validates it again.
-   socrataRows(FMCSA.census,"status_code = 'A' AND crgo_genfreight = 'X' AND truck_units IN ('1','2')",
-    "dot_number,legal_name,phy_city,phy_state,phone,email_address,company_officer_1,company_officer_2,total_drivers,truck_units,crgo_genfreight","dot_number"),
-   socrataRows(FMCSA.authority,"upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%' AND upper(op_auth_status) = 'ACTIVE'",
-    "docket_number,usdot_number,op_auth_type,op_auth_status","docket_number"),
-   socrataRows(FMCSA.history,"upper(op_auth_status) = 'ACTIVE'",
-    "docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number")
-  ]);
-  if(!census.length||!authorities.length)throw Error('FMCSA baseline empty: census='+census.length+' rows, motor-carrier authority='+authorities.length+' rows. Sources: '+FMCSA.census+', '+FMCSA.authority+'. Existing records were left untouched.');
-  const startByDocket=new Map();
-  for(const h of history){
-   const d=String(h.docket_number||'').toUpperCase(),v=String(h.authority_start_date||'');
-   if(!d||!/^\d{8}$/.test(v))continue;
-   const iso=v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);
-   if(!startByDocket.has(d)||iso<startByDocket.get(d))startByDocket.set(d,iso);
-  }
+  // Build only the compact join indexes first, one 1,000-row JSON page at a time.
   const authByDot=new Map();
-  for(const a of authorities){
-   const dot=String(a.usdot_number||'').trim(),docket=String(a.docket_number||'').trim().toUpperCase();
-   if(!dot||!/^MC/.test(docket))continue;
-   const arr=authByDot.get(dot)||[];
-   arr.push({docket,status:a.op_auth_status||'UNKNOWN'});
-   authByDot.set(dot,arr);
-  }
-  const batch=[];
-  const seenMcNumbers=new Set();
+  await socrataEach(FMCSA.authority,"upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%' AND upper(op_auth_status) = 'ACTIVE'",
+   "docket_number,usdot_number,op_auth_type,op_auth_status","docket_number",null,async rows=>{
+    authorityRows+=rows.length;
+    for(const a of rows){
+     const dot=String(a.usdot_number||'').trim(),docket=String(a.docket_number||'').trim().toUpperCase();
+     if(!dot||!/^MC/.test(docket))continue;
+     const arr=authByDot.get(dot)||[];
+     arr.push({docket,status:a.op_auth_status||'UNKNOWN'});
+     authByDot.set(dot,arr);
+    }
+   });
+  if(!authorityRows||!authByDot.size)throw Error('FMCSA motor-carrier authority baseline empty. Existing records were left untouched.');
+  const startByDocket=new Map();
+  await socrataEach(FMCSA.history,"upper(op_auth_status) = 'ACTIVE'",
+   "docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number",async rows=>{
+    historyRows+=rows.length;
+    for(const h of rows){
+     const d=String(h.docket_number||'').toUpperCase(),v=String(h.authority_start_date||'');
+     if(!d||!/^\\d{8}$/.test(v))continue;
+     const iso=v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);
+     if(!startByDocket.has(d)||iso<startByDocket.get(d))startByDocket.set(d,iso);
+    }
+   });
+  const seenMcNumbers=new Set(),batch=[];
   const flush=async()=>{
    if(!batch.length)return;
    const vals=[],groups=[];let p=1;
@@ -93,22 +91,28 @@ async function runFmcsaSync(){
    await pool.query("INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,source_updated_at) VALUES "+groups.join(',')+" ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=EXCLUDED.phone,email=EXCLUDED.email,equipment=EXCLUDED.equipment,authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW()",vals);
    imported+=batch.length;batch.length=0;
   };
-  for(const x of census){
-   const dot=String(x.dot_number||'').trim();if(!dot)continue;
-   for(const a of (authByDot.get(dot)||[])){
-    const mc=a.docket.replace(/\s+/g,'');
-    if(!/^MC\d+/.test(mc)||seenMcNumbers.has(mc))continue;
-    const trucks=Number(String(x.truck_units||'').trim());if(![1,2].includes(trucks))continue;
-    seenMcNumbers.add(mc);
-    batch.push([mc,dot,x.legal_name||null,a.status||null,x.phy_state||null,x.phy_city||null,x.phone||null,x.email_address||null,null,startByDocket.get(a.docket)||null,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,trucks,true]);
-    if(batch.length>=500)await flush();
-   }
-  }
-  await flush();
-  if(imported===0)throw Error('FMCSA sources returned data but no matching active general-freight carriers with 1–2 truck units and MC property authority were joined. Existing records were left untouched. Census='+census.length+', authority='+authorities.length+', history='+history.length+'.');
+  // Census is streamed page-by-page and immediately joined/upserted; no full census array is retained.
+  await socrataEach(FMCSA.census,"status_code = 'A' AND crgo_genfreight = 'X' AND truck_units IN ('1','2')",
+   "dot_number,legal_name,phy_city,phy_state,phone,email_address,company_officer_1,company_officer_2,total_drivers,truck_units,crgo_genfreight","dot_number",null,async rows=>{
+    censusRows+=rows.length;
+    for(const x of rows){
+     const dot=String(x.dot_number||'').trim();if(!dot)continue;
+     for(const a of (authByDot.get(dot)||[])){
+      const mc=a.docket.replace(/\\s+/g,'');
+      if(!/^MC\\d+/.test(mc)||seenMcNumbers.has(mc))continue;
+      const trucks=Number(String(x.truck_units||'').trim());if(![1,2].includes(trucks))continue;
+      seenMcNumbers.add(mc);
+      batch.push([mc,dot,x.legal_name||null,a.status||null,x.phy_state||null,x.phy_city||null,x.phone||null,x.email_address||null,null,startByDocket.get(a.docket)||null,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,trucks,true]);
+      if(batch.length>=500)await flush();
+     }
+    }
+    await flush();
+   });
+  if(!censusRows)throw Error('FMCSA census baseline empty. Existing records were left untouched.');
+  if(imported===0)throw Error('FMCSA sources returned data but no matching active general-freight carriers with 1–2 truck units and MC property authority were joined. Existing records were left untouched. Census='+censusRows+', authority='+authorityRows+', history='+historyRows+'.');
   await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);
-  await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:census.length,authority_rows:authorities.length,history_rows:history.length,started_at:started.toISOString()})]);
-  return {ok:true,imported,censusRows:census.length,authorityRows:authorities.length,historyRows:history.length};
+  await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:censusRows,authority_rows:authorityRows,history_rows:historyRows,started_at:started.toISOString()})]);
+  return {ok:true,imported,censusRows,authorityRows,historyRows};
  }finally{try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
 }
 async function scheduledScan(){
