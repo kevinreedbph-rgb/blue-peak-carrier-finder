@@ -122,6 +122,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     }
    },async(total)=>{const stage='Step 1/3: '+selectedState+' Census rows checked: '+total+'; eligible DOTs: '+censusByDot.size;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
   if(!censusByDot.size){
+   if(mode==='today'){const scanDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());await pool.query("UPDATE carriers SET zero_day_verified=FALSE WHERE UPPER(state)=$1 AND authority_start_date=$2::date",[selectedState,scanDate]);}
    console.log('FMCSA: no eligible Census rows for '+selectedState+'; existing records left untouched.');
    return {ok:true,state:selectedState,imported:0,censusRows,matchedCensusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note:'No eligible Census rows were returned; existing records were left untouched.'};
   }
@@ -145,7 +146,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const stage='Step 2/3: Authority batches '+(i+1)+'/'+dotChunks.length+'; active property authority rows: '+authorityRows;
    await updateFmcsaSyncJob('running',stage,null,null);
   }
-  if(!authorityRows||!authByDot.size)throw Error('No active MC Property Authority records matched the selected state Census data. Existing records were left untouched.');
+  if((!authorityRows||!authByDot.size)&&mode!=='today')throw Error('No active MC Property Authority records matched the selected state Census data. Existing records were left untouched.');
   const docketSet=new Set();
   for(const arr of authByDot.values())for(const a of arr)docketSet.add(a.docket);
   const docketChunks=chunks(Array.from(docketSet),250),startByDocket=new Map();
@@ -165,7 +166,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const stage='Step 3/3: Grant-date batches '+(i+1)+'/'+docketChunks.length+'; grant dates matched: '+startByDocket.size;
    await updateFmcsaSyncJob('running',stage,null,null);
   }
-  if(!historyRows||!historyDateRows)throw Error('No valid original Granted authority-history dates matched the selected state. Existing records were left untouched.');
+  if((!historyRows||!historyDateRows)&&mode!=='today')throw Error('No valid original Granted authority-history dates matched the selected state. Existing records were left untouched.');
   const batch=[],seenMcNumbers=new Set();
   const flush=async()=>{
    if(!batch.length)return;
