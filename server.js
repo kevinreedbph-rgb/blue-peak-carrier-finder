@@ -338,5 +338,5 @@ app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  s.status(202).json({status:'queued',stage:'Starting the 0-5 month refresh across all 50 states.'});
  setImmediate(()=>scheduledScan().catch(e=>console.error('Manual 50-state refresh failed:',e)));
 })));
-cron.schedule(process.env.FMCSA_CRON||'0 5 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
+cron.schedule(process.env.FMCSA_CRON||'0 13 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
 const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
