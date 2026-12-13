@@ -198,7 +198,10 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
       const status=String(h.op_auth_status||'').trim().toUpperCase(),reason=String(h.reason||'').trim().toUpperCase();
       const current=latestHistoryByDocket.get(docket);
       if(!current||iso>current.latestDate){
-       latestHistoryByDocket.set(docket,{latestDate:iso,latestStatus:status,latestReason:reason,latestConflict:false,firstGrantDate:reason==='GRANTED'&&status==='ACTIVE'?iso:null});
+       const priorGrantDate=current?.firstGrantDate||null;
+       const thisGrantDate=reason==='GRANTED'&&status==='ACTIVE'?iso:null;
+       const firstGrantDate=priorGrantDate&&thisGrantDate?(priorGrantDate<thisGrantDate?priorGrantDate:thisGrantDate):(priorGrantDate||thisGrantDate);
+       latestHistoryByDocket.set(docket,{latestDate:iso,latestStatus:status,latestReason:reason,latestConflict:false,firstGrantDate});
       }else if(iso===current.latestDate){
        if(status!==current.latestStatus||reason!==current.latestReason)current.latestConflict=true;
        if(reason==='GRANTED'&&status==='ACTIVE'&&(!current.firstGrantDate||iso<current.firstGrantDate))current.firstGrantDate=iso;
