@@ -195,41 +195,23 @@ async function runFmcsaSync(stateCode=null,sharedReferenceData=null,returnRefere
   return {ok:true,state:selectedState||'ALL',imported,censusRows,authorityRows,historyRows,matchedCensusRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches,...(returnReferenceData?{referenceData}: {})};
  }finally{if(activeFmcsaAbortController===scanController)activeFmcsaAbortController=null;try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
 }
-async function scheduledScan(force=false){
- if(!force&&process.env.FMCSA_SYNC_ENABLED==='false'){console.log('FMCSA sync disabled by explicit configuration.');return;}
- const states=['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'];
- const queueLockClient=await pool.connect();
- const queueLock=await queueLockClient.query("SELECT pg_try_advisory_lock(74025127) AS locked");
- if(!queueLock.rows[0].locked){queueLockClient.release();console.log('Daily FMCSA queue already active on another app instance.');return;}
+async function scheduledScan(){
+ if(process.env.FMCSA_SYNC_ENABLED==='false'){console.log('FMCSA sync disabled by explicit configuration.');return;}
+ const state=String(process.env.FMCSA_SCHEDULED_STATE||'').trim().toUpperCase();
+ if(!/^[A-Z]{2}$/.test(state)){console.log('Automatic FMCSA scan skipped: set FMCSA_SCHEDULED_STATE to one state code. No all-state scan will run.');return;}
+ const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
+ if(['running','stopping'].includes(current.rows[0]?.status)){console.log('Scheduled state scan skipped: another scan is active.');return;}
+ const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running',$1,NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage=EXCLUDED.stage,started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id",['Scheduled FMCSA scan for '+state+'.']);
+ if(!claimed.rowCount)return;
  try{
- const current=await pool.query("SELECT status,result FROM fmcsa_sync_jobs WHERE id=1");
- if(['running','stopping'].includes(current.rows[0]?.status)){console.log('Daily FMCSA queue not started: another scan is active.');return;}
- const saved=current.rows[0]?.result?.dailyStateQueue;
- const nextIndex=Number.isInteger(saved?.nextIndex)&&saved.nextIndex>=0&&saved.nextIndex<states.length?saved.nextIndex:0;
- const completed=Array.isArray(saved?.completedStates)?saved.completedStates.slice(0,nextIndex):[];
- const startedAt=saved?.startedAt||new Date().toISOString();
- try{
-  await updateFmcsaSyncJob('running','Daily 50-state queue starting at '+states[nextIndex]+'.',{dailyStateQueue:{nextIndex,completedStates:completed,startedAt}},null);
-  let referenceData=null;
-  for(let i=nextIndex;i<states.length;i++){
-   await assertFmcsaNotStopping();
-   const state=states[i];
-   await updateFmcsaSyncJob('running','Daily state scan '+(i+1)+'/50: '+state+' — starting.',{dailyStateQueue:{nextIndex:i,completedStates:completed,startedAt}},null);
-   const result=await runFmcsaSync(state,referenceData,!referenceData);
-   if(result.skipped)throw Error('State '+state+' was skipped because another FMCSA scan holds the database lock.');
-   if(result.referenceData)referenceData=result.referenceData;
-   completed.push(state);
-   await updateFmcsaSyncJob('running','Daily state scan '+(i+1)+'/50 complete: '+state+'. Next: '+(states[i+1]||'all states complete')+'.',{dailyStateQueue:{nextIndex:i+1,completedStates:completed,startedAt}},null);
-  }
-  await updateFmcsaSyncJob('completed','Daily FMCSA scan completed: all 50 states processed in sequence.',{dailyStateQueue:{nextIndex:50,completedStates:completed,startedAt,finishedAt:new Date().toISOString()}},null);
-  console.log('Daily FMCSA 50-state queue completed.');
+  const result=await runFmcsaSync(state);
+  if(result.skipped)throw Error(result.reason||'A scan is already running.');
+  await updateFmcsaSyncJob('completed','Scheduled FMCSA scan completed for '+state+'.',result,null);
  }catch(e){
   const stopped=e.code==='FMCSA_SCAN_STOPPED';
-  const message=stopped?'Daily FMCSA queue stopped by administrator.':'Daily FMCSA queue failed: '+e.message;
-  await updateFmcsaSyncJob(stopped?'stopped':'failed',message,{dailyStateQueue:{nextIndex:completed.length,completedStates:completed,startedAt}},stopped?null:e.message).catch(dbError=>console.error('Could not save daily queue state:',dbError));
-  console.error(message);
+  await updateFmcsaSyncJob(stopped?'stopped':'failed',stopped?'Scheduled FMCSA scan stopped.':'Scheduled FMCSA scan failed.',null,stopped?null:e.message).catch(dbError=>console.error('Could not save scheduled scan result:',dbError));
+  console.error('Scheduled FMCSA scan error:',e);
  }
- }finally{try{await queueLockClient.query("SELECT pg_advisory_unlock(74025127)");}finally{queueLockClient.release();}}
 }
 async function updateFmcsaSyncJob(status,stage,result,error){
  await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,$1,$2,CASE WHEN $1='running' THEN NOW() ELSE NULL END,CASE WHEN $1 IN ('completed','failed','stopped') THEN NOW() ELSE NULL END,$3,$4) ON CONFLICT(id) DO UPDATE SET status=CASE WHEN fmcsa_sync_jobs.status='stopping' AND EXCLUDED.status='running' THEN 'stopping' ELSE EXCLUDED.status END,stage=CASE WHEN fmcsa_sync_jobs.status='stopping' AND EXCLUDED.status='running' THEN fmcsa_sync_jobs.stage ELSE EXCLUDED.stage END,finished_at=EXCLUDED.finished_at,result=COALESCE(EXCLUDED.result,fmcsa_sync_jobs.result),error=EXCLUDED.error",
@@ -246,22 +228,16 @@ app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  s.json(r.rows[0]||{status:'idle',stage:'No scan has been started.'});
 })));
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
- const requestedState=String(q.body?.state||'').trim().toUpperCase();if(requestedState&&!/^[A-Z]{2}$/.test(requestedState))return s.status(400).json({error:'Choose a valid two-letter state code.'});
- if(!requestedState){
-  const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");
-  if(['running','stopping'].includes(current.rows[0]?.status))return s.json(current.rows[0]);
-  s.status(202).json({status:'running',stage:'Daily sequential scan of all 50 states queued.'});
-  setImmediate(()=>scheduledScan(true).catch(e=>console.error('Manual 50-state queue failed:',e)));
-  return;
- }
+ const requestedState=String(q.body?.state||'').trim().toUpperCase();
+ if(!/^[A-Z]{2}$/.test(requestedState))return s.status(400).json({error:'Select exactly one state. All-state scans are disabled.'});
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running','Starting FMCSA scan...',NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting FMCSA scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
  if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'running',stage:'Scan already running.'});}
- s.status(202).json({status:'running',stage:'FMCSA scan started in the background for '+requestedState+'.'});
+ s.status(202).json({status:'running',stage:'FMCSA scan started for '+requestedState+' only.'});
  setImmediate(async()=>{
   try{
    const result=await runFmcsaSync(requestedState);
    if(result.skipped){await updateFmcsaSyncJob('failed','Scan could not acquire the database lock.',null,result.reason);return;}
-   await updateFmcsaSyncJob('completed','FMCSA scan completed.',result,null);
+   await updateFmcsaSyncJob('completed','FMCSA scan completed for '+requestedState+'.',result,null);
   }catch(e){
    if(e.code==='FMCSA_SCAN_STOPPED'){await updateFmcsaSyncJob('stopped','FMCSA scan stopped by administrator. Existing carrier records were not deactivated.',null,null).catch(dbError=>console.error('Could not save stopped FMCSA job:',dbError));return;}
    console.error('Background FMCSA sync failed:',e);
