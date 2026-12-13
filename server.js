@@ -207,20 +207,41 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
 }
 async function scheduledScan(){
  if(process.env.FMCSA_SYNC_ENABLED==='false'){console.log('FMCSA sync disabled by explicit configuration.');return;}
- const state=String(process.env.FMCSA_SCHEDULED_STATE||'').trim().toUpperCase();
- if(!US_STATE_CODES.has(state)){console.log('Automatic FMCSA scan skipped: set FMCSA_SCHEDULED_STATE to a valid US state code. No all-state scan will run.');return;}
+ const states='AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'.split(' ');
  const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
- if(['running','stopping'].includes(current.rows[0]?.status)){console.log('Scheduled state scan skipped: another scan is active.');return;}
- const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running',$1,NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage=EXCLUDED.stage,started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id",['Scheduled FMCSA scan for '+state+'.']);
+ if(['running','stopping'].includes(current.rows[0]?.status)){console.log('Scheduled 50-state scan skipped: another scan is active.');return;}
+ const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running',$1,NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage=EXCLUDED.stage,started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id",['Scheduled daily Today scan queued for all 50 states.']);
  if(!claimed.rowCount)return;
+ const results=[],failures=[];
  try{
-  const result=await runFmcsaSync(state,'last-5-months');
-  if(result.skipped)throw Error(result.reason||'A scan is already running.');
-  await updateFmcsaSyncJob('completed','Scheduled FMCSA scan completed for '+state+'.',result,null);
+  for(let i=0;i<states.length;i++){
+   const state=states[i];
+   const status=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
+   if(status.rows[0]?.status==='stopping')break;
+   await updateFmcsaSyncJob('running','Daily Today scan: state '+(i+1)+'/50 — '+state+'.',null,null);
+   try{
+    const result=await runFmcsaSync(state,'today');
+    if(result.skipped)throw Error(result.reason||'A scan is already running.');
+    results.push({state,imported:result.imported||0});
+    console.log('Daily Today scan '+(i+1)+'/50 completed for '+state+': '+(result.imported||0)+' new MC grants.');
+   }catch(e){
+    if(e.code==='FMCSA_SCAN_STOPPED')break;
+    failures.push({state,error:e.message});
+    console.error('Daily Today scan failed for '+state+':',e);
+   }
+  }
+  const status=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
+  const summary={states_completed:results.length,states_failed:failures.length,imported:results.reduce((n,x)=>n+x.imported,0),results,failures};
+  if(status.rows[0]?.status==='stopping'){
+   await updateFmcsaSyncJob('stopped','Daily 50-state Today scan stopped by administrator.',summary,null);
+  }else if(failures.length){
+   await updateFmcsaSyncJob('failed','Daily 50-state Today scan finished with '+failures.length+' state error(s).',summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
+  }else{
+   await updateFmcsaSyncJob('completed','Daily Today scan completed for all 50 states.',summary,null);
+  }
  }catch(e){
-  const stopped=e.code==='FMCSA_SCAN_STOPPED';
-  await updateFmcsaSyncJob(stopped?'stopped':'failed',stopped?'Scheduled FMCSA scan stopped.':'Scheduled FMCSA scan failed.',null,stopped?null:e.message).catch(dbError=>console.error('Could not save scheduled scan result:',dbError));
-  console.error('Scheduled FMCSA scan error:',e);
+  await updateFmcsaSyncJob('failed','Daily 50-state Today scan failed.',null,e.message).catch(dbError=>console.error('Could not save scheduled scan result:',dbError));
+  console.error('Scheduled 50-state FMCSA scan error:',e);
  }
 }
 async function updateFmcsaSyncJob(status,stage,result,error){
