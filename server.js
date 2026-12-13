@@ -162,7 +162,7 @@ async function runFmcsaSync(stateCode){
    const stage='Step 3/3: Grant-date batches '+(i+1)+'/'+docketChunks.length+'; grant dates matched: '+startByDocket.size;
    await updateFmcsaSyncJob('running',stage,null,null);
   }
-  if(!historyRows)throw Error('No original Granted authority-history records matched the selected state. Existing records were left untouched.');
+  if(!historyRows||!historyDateRows)throw Error('No valid original Granted authority-history dates matched the selected state. Existing records were left untouched.');
   const batch=[],seenMcNumbers=new Set();
   const flush=async()=>{
    if(!batch.length)return;
