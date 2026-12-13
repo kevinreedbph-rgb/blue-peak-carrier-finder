@@ -119,14 +119,14 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
  const started=new Date(),scanController=new AbortController();
  activeFmcsaAbortController=scanController;
  let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0,missingGrantDate=0;const todayVerifiedMcNumbers=new Set();
- // Fail closed: invalidate today's Zero Days rows before any external FMCSA calls.
- // If a source request fails or the scan is interrupted, stale verification cannot remain visible.
- if(mode==='today'){
-  const scanDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-  const cleared=await pool.query("UPDATE carriers SET zero_day_verified=FALSE WHERE UPPER(state)=$1 AND authority_start_date=$2::date RETURNING mc_number",[selectedState,scanDate]);
-  console.log('FMCSA Zero Days: cleared '+cleared.rowCount+' prior verification flags for '+selectedState+' on '+scanDate+' before refresh.');
- }
  try{
+  // Fail closed: invalidate today's Zero Days rows before any external FMCSA calls.
+  // Keep this inside try/finally so a database error cannot strand the advisory lock or stop controller.
+  if(mode==='today'){
+   const scanDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+   const cleared=await pool.query("UPDATE carriers SET zero_day_verified=FALSE WHERE UPPER(state)=$1 AND authority_start_date=$2::date RETURNING mc_number",[selectedState,scanDate]);
+   console.log('FMCSA Zero Days: cleared '+cleared.rowCount+' prior verification flags for '+selectedState+' on '+scanDate+' before refresh.');
+  }
   // Current authority status and grant history are read from FMCSA's modern Motus datasets:
   // Motus Carrier - All With History (inys-ebih) and Motus AuthHist - All With History (yu5v-wbh6).
   const censusByDot=new Map();
@@ -335,10 +335,13 @@ app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>
  s.json({generated_at:new Date().toISOString(),totals,states:r.rows,scan:job.rows[0]||{status:'idle',stage:'No scan has been started.'}});
 })));
 app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
- const r=await pool.query("UPDATE fmcsa_sync_jobs SET status='stopping',stage='Stop requested. Cancelling the current FMCSA request...',error=NULL WHERE id=1 AND status='running' RETURNING id");
- if(r.rowCount&&activeFmcsaAbortController&&!activeFmcsaAbortController.signal.aborted)activeFmcsaAbortController.abort();
+ const controller=activeFmcsaAbortController;
+ if(controller&&!controller.signal.aborted)controller.abort();
+ const nextStatus=controller?'stopping':'stopped';
+ const nextStage=controller?'Stop requested. Aborting the active FMCSA request; scan will finalize as STOPPED.':'Scan stopped. No active FMCSA request is running.';
+ const r=await pool.query("UPDATE fmcsa_sync_jobs SET status=$1,stage=$2,finished_at=CASE WHEN $1='stopped' THEN NOW() ELSE finished_at END,error=NULL WHERE id=1 AND status IN ('running','stopping') RETURNING status,stage",[nextStatus,nextStage]);
  if(!r.rowCount){const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'idle',stage:'No running scan.'});}
- s.json({status:'stopping',stage:'Stop requested. The scan will stop after the current request.'});
+ s.json(r.rows[0]);
 })));
 app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const r=await pool.query("SELECT status,stage,started_at,finished_at,result,error FROM fmcsa_sync_jobs WHERE id=1");
