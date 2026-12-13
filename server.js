@@ -200,11 +200,12 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   const activeMcNumbers=new Set(),latestNonActiveByMc=new Map();
   for(const arr of authByDot.values())for(const a of arr){
    const event=latestHistoryByDocket.get(a.docket);
-   if(!event||event.latestConflict)continue;
-   if(event.latestStatus==='ACTIVE'){activeMcNumbers.add(a.mc);continue;}
+   if(!event)continue;
+   if(!event.latestConflict&&event.latestStatus==='ACTIVE'){activeMcNumbers.add(a.mc);continue;}
+   const status=event.latestConflict?'CONFLICT':event.latestStatus;
    const prior=latestNonActiveByMc.get(a.mc);
-   if(!prior||event.latestDate>prior.latestDate)latestNonActiveByMc.set(a.mc,{latestDate:event.latestDate,status:event.latestStatus});
-   else if(event.latestDate===prior.latestDate&&event.latestStatus!==prior.status)prior.status='CONFLICT';
+   if(!prior||event.latestDate>prior.latestDate)latestNonActiveByMc.set(a.mc,{latestDate:event.latestDate,status});
+   else if(event.latestDate===prior.latestDate&&status!==prior.status)prior.status='CONFLICT';
   }
   const nonActiveEntries=Array.from(latestNonActiveByMc.entries()).filter(([mc])=>!activeMcNumbers.has(mc)).map(([mc,event])=>[mc,event.status]);
   for(const part of chunks(nonActiveEntries,250)){
