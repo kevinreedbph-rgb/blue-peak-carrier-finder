@@ -128,7 +128,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   await updateFmcsaSyncJob('running','Step 2/3: Checking active MC property authority for '+selectedState+' DOT numbers...',null,null);
   for(let i=0;i<dotChunks.length;i++){
    const quotedDots=dotChunks[i].map(x=>"'"+x+"'").join(',');
-   const where="upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%' AND upper(op_auth_status) = 'ACTIVE' AND usdot_number IN ("+quotedDots+")";
+   const where="upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND upper(op_auth_status) = 'ACTIVE' AND usdot_number IN ("+quotedDots+")";
    await socrataEach(FMCSA.authority,where,"docket_number,usdot_number,op_auth_type,op_auth_status","docket_number",null,async rows=>{
     authorityRows+=rows.length;
     for(const a of rows){
@@ -150,7 +150,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   await updateFmcsaSyncJob('running','Step 3/3: Looking up original Granted dates for '+selectedState+' MC authorities...',null,null);
   for(let i=0;i<docketChunks.length;i++){
    const quotedDockets=docketChunks[i].map(x=>"'"+x.replace(/'/g,"''")+"'").join(',');
-   const where="upper(reason) = 'GRANTED' AND upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%' AND docket_number IN ("+quotedDockets+")";
+   const where="upper(reason) = 'GRANTED' AND upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND docket_number IN ("+quotedDockets+")";
    await socrataEach(FMCSA.history,where,"docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number",async rows=>{
     historyRows+=rows.length;
     for(const h of rows){
