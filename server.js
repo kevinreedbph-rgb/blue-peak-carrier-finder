@@ -179,13 +179,13 @@ async function runFmcsaSync(stateCode=null){
     }
     await flush();
    },async(total,page)=>{const stage='Step 3/3: Census rows checked: '+total+'; DOT matches: '+matchedCensusRows+'; carriers imported: '+imported;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
-  if(!censusRows)throw Error('FMCSA census baseline empty. Existing records were left untouched.');
-  if(imported===0)throw Error('No eligible carriers were joined. Existing records were left untouched. Census rows='+censusRows+', authority rows='+authorityRows+', authority DOT keys='+authByDot.size+', census DOT matches='+matchedCensusRows+', invalid MC docket rows='+invalidMcDockets+', history rows='+historyRows+', history dates parsed='+historyDateRows+', DOT preflight matches='+dotSampleMatches+'/'+dotSampleCount+'.');
+  if(!censusRows&&!selectedState)throw Error('FMCSA census baseline empty. Existing records were left untouched.');
+  if(imported===0&&!selectedState)throw Error('No eligible carriers were joined. Existing records were left untouched. Census rows='+censusRows+', authority rows='+authorityRows+', authority DOT keys='+authByDot.size+', census DOT matches='+matchedCensusRows+', invalid MC docket rows='+invalidMcDockets+', history rows='+historyRows+', history dates parsed='+historyDateRows+', DOT preflight matches='+dotSampleMatches+'/'+dotSampleCount+'.');
   await assertFmcsaNotStopping();
   await updateFmcsaSyncJob('running','Finalizing carrier records and safely updating inactive entries...',null,null);
   await assertFmcsaNotStopping();
   console.log('FMCSA progress: finalizing imported records:',imported);
-  if(selectedState)await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1 AND UPPER(state)=$2",[started,selectedState]);else await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);
+  if(censusRows){if(selectedState)await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1 AND UPPER(state)=$2",[started,selectedState]);else await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);}else console.log('No Census records returned for '+selectedState+'; existing state records were left unchanged.');
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:censusRows,authority_rows:authorityRows,history_rows:historyRows,started_at:started.toISOString()})]);
   return {ok:true,state:selectedState||'ALL',imported,censusRows,authorityRows,historyRows,matchedCensusRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches};
  }finally{if(activeFmcsaAbortController===scanController)activeFmcsaAbortController=null;try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
