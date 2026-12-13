@@ -210,11 +210,11 @@ async function scheduledScan(){
  const startedAt=saved?.startedAt||new Date().toISOString();
  try{
   await updateFmcsaSyncJob('running','Daily 50-state queue starting at '+states[nextIndex]+'.',{dailyStateQueue:{nextIndex,completedStates:completed,startedAt}},null);
+  let referenceData=null;
   for(let i=nextIndex;i<states.length;i++){
    await assertFmcsaNotStopping();
    const state=states[i];
    await updateFmcsaSyncJob('running','Daily state scan '+(i+1)+'/50: '+state+' — starting.',{dailyStateQueue:{nextIndex:i,completedStates:completed,startedAt}},null);
-   let referenceData=null;
    const result=await runFmcsaSync(state,referenceData,!referenceData);
    if(result.skipped)throw Error('State '+state+' was skipped because another FMCSA scan holds the database lock.');
    if(result.referenceData)referenceData=result.referenceData;
