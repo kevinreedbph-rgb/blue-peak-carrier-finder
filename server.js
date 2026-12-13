@@ -195,8 +195,8 @@ async function runFmcsaSync(stateCode=null,sharedReferenceData=null,returnRefere
   return {ok:true,state:selectedState||'ALL',imported,censusRows,authorityRows,historyRows,matchedCensusRows,invalidMcDockets,historyDateRows,dotSampleCount,dotSampleMatches,...(returnReferenceData?{referenceData}: {})};
  }finally{if(activeFmcsaAbortController===scanController)activeFmcsaAbortController=null;try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}}
 }
-async function scheduledScan(){
- if(process.env.FMCSA_SYNC_ENABLED==='false'){console.log('FMCSA sync disabled by explicit configuration.');return;}
+async function scheduledScan(force=false){
+ if(!force&&process.env.FMCSA_SYNC_ENABLED==='false'){console.log('FMCSA sync disabled by explicit configuration.');return;}
  const states=['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'];
  const queueLockClient=await pool.connect();
  const queueLock=await queueLockClient.query("SELECT pg_try_advisory_lock(74025127) AS locked");
@@ -251,7 +251,7 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
   const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");
   if(['running','stopping'].includes(current.rows[0]?.status))return s.json(current.rows[0]);
   s.status(202).json({status:'running',stage:'Daily sequential scan of all 50 states queued.'});
-  setImmediate(()=>scheduledScan().catch(e=>console.error('Manual 50-state queue failed:',e)));
+  setImmediate(()=>scheduledScan(true).catch(e=>console.error('Manual 50-state queue failed:',e)));
   return;
  }
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running','Starting FMCSA scan...',NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting FMCSA scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
