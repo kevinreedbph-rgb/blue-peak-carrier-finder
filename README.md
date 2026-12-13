@@ -36,7 +36,7 @@ Optional FMCSA scheduling:
 
 - `FMCSA_SYNC_ENABLED=false` disables scheduled scanning.
 - `FMCSA_SCHEDULED_STATE=AL` runs only that single state at the scheduled time. Use one valid two-letter US state code; do not set a list.
-- `FMCSA_CRON=0 5 * * *` (default).
+- `FMCSA_CRON=0 13 * * *` (default, 1:00 PM America/New_York, after the daily public-source update window).
 - `FMCSA_TIMEZONE=America/New_York` (default).
 
 If `FMCSA_SCHEDULED_STATE` is absent or invalid, the scheduled task safely skips. Manual scanning also requires selecting one state in the dashboard.
