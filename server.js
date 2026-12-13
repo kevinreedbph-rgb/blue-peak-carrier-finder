@@ -106,6 +106,13 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
  const started=new Date(),scanController=new AbortController();
  activeFmcsaAbortController=scanController;
  let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0,missingGrantDate=0;const todayVerifiedMcNumbers=new Set();
+ // Fail closed: invalidate today's Zero Days rows before any external FMCSA calls.
+ // If a source request fails or the scan is interrupted, stale verification cannot remain visible.
+ if(mode==='today'){
+  const scanDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const cleared=await pool.query("UPDATE carriers SET zero_day_verified=FALSE WHERE UPPER(state)=$1 AND authority_start_date=$2::date RETURNING mc_number",[selectedState,scanDate]);
+  console.log('FMCSA Zero Days: cleared '+cleared.rowCount+' prior verification flags for '+selectedState+' on '+scanDate+' before refresh.');
+ }
  try{
   const censusByDot=new Map();
   const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND upper(phy_state) = '"+selectedState+"'";
