@@ -55,14 +55,16 @@ async function runFmcsaSync(){
  const started=new Date();let imported=0;
  try{
   const [census,authorities,history]=await Promise.all([
-   socrataRows(FMCSA.census,"status_code = 'A' AND crgo_genfreight = 'Y' AND truck_units IN ('1','2')",
+   // Fetch the active general-freight census first; apply the 1–2 truck-unit rule
+   // locally because FMCSA publishes truck_units as text and source-side filters can be brittle.
+   socrataRows(FMCSA.census,"status_code = 'A' AND crgo_genfreight = 'Y'",
     "dot_number,legal_name,phy_city,phy_state,phone,email_address,company_officer_1,company_officer_2,total_drivers,truck_units,crgo_genfreight","dot_number"),
-   socrataRows(FMCSA.authority,"upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) not like '%HOUSEHOLD%'",
+   socrataRows(FMCSA.authority,"upper(op_auth_type) like '%MOTOR CARRIER OF PROPERTY%'",
     "docket_number,usdot_number,op_auth_type,op_auth_status","docket_number"),
    socrataRows(FMCSA.history,"upper(op_auth_status) = 'ACTIVE'",
     "docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number")
   ]);
-  if(!census.length||!authorities.length)throw Error('FMCSA returned an empty baseline; existing records were left untouched.');
+  if(!census.length||!authorities.length)throw Error('FMCSA baseline empty: census='+census.length+' rows, motor-carrier authority='+authorities.length+' rows. Sources: '+FMCSA.census+', '+FMCSA.authority+'. Existing records were left untouched.');
   const startByDocket=new Map();
   for(const h of history){
    const d=String(h.docket_number||'').toUpperCase(),v=String(h.authority_start_date||'');
@@ -94,12 +96,13 @@ async function runFmcsaSync(){
    for(const a of (authByDot.get(dot)||[])){
     const mc=a.docket.replace(/\s+/g,'');
     if(!/^MC\d+/.test(mc))continue;
-    const trucks=Number(x.truck_units);if(![1,2].includes(trucks))continue;
+    const trucks=Number(String(x.truck_units||'').trim());if(![1,2].includes(trucks))continue;
     batch.push([mc,dot,x.legal_name||null,a.status||null,x.phy_state||null,x.phy_city||null,x.phone||null,x.email_address||null,null,startByDocket.get(a.docket)||null,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,trucks,true]);
     if(batch.length>=500)await flush();
    }
   }
   await flush();
+  if(imported===0)throw Error('FMCSA sources returned data but no matching active general-freight carriers with 1–2 truck units and MC property authority were joined. Existing records were left untouched. Census='+census.length+', authority='+authorities.length+', history='+history.length+'.');
   await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:census.length,authority_rows:authorities.length,history_rows:history.length,started_at:started.toISOString()})]);
   return {ok:true,imported,censusRows:census.length,authorityRows:authorities.length,historyRows:history.length};
