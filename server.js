@@ -102,7 +102,7 @@ async function runFmcsaSync(stateCode){
  if(!lock.rows[0].locked){lockClient.release();return {skipped:true,reason:'A sync is already running.'};}
  const started=new Date(),scanController=new AbortController();
  activeFmcsaAbortController=scanController;
- let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0;
+ let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0,missingGrantDate=0;
  try{
   const censusByDot=new Map();
   const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND truck_units IN ('1','2') AND upper(phy_state) = '"+selectedState+"'";
@@ -176,8 +176,10 @@ async function runFmcsaSync(stateCode){
    if(authorities.length)matchedCensusRows++;
    for(const a of authorities){
     if(seenMcNumbers.has(a.mc))continue;
+    const originalGrantDate=startByDocket.get(a.docket);
+    if(!originalGrantDate){missingGrantDate++;continue;}
     seenMcNumbers.add(a.mc);
-    batch.push([a.mc,dot,x.legal_name||null,a.status||'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,startByDocket.get(a.docket)||null,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,Number(x.truck_units),true]);
+    batch.push([a.mc,dot,x.legal_name||null,a.status||'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,Number(x.truck_units),true]);
     if(batch.length>=500)await flush();
    }
   }
@@ -190,8 +192,8 @@ async function runFmcsaSync(stateCode){
   }else{
    console.log('FMCSA: no active property-authority records imported for '+selectedState+'; existing records left untouched.');
   }
-  await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({state:selectedState,imported,census_rows:censusRows,matched_census_rows:matchedCensusRows,authority_rows:authorityRows,history_rows:historyRows,history_dates:historyDateRows,invalid_mc_dockets:invalidMcDockets,started_at:started.toISOString()})]);
-  return {ok:true,state:selectedState,imported,censusRows,authorityRows,historyRows,matchedCensusRows,historyDateRows,invalidMcDockets};
+  await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({state:selectedState,imported,census_rows:censusRows,matched_census_rows:matchedCensusRows,authority_rows:authorityRows,history_rows:historyRows,history_dates:historyDateRows,invalid_mc_dockets:invalidMcDockets,missing_original_grant_dates:missingGrantDate,started_at:started.toISOString()})]);
+  return {ok:true,state:selectedState,imported,censusRows,authorityRows,historyRows,matchedCensusRows,historyDateRows,invalidMcDockets,missingGrantDate};
  }finally{
   if(activeFmcsaAbortController===scanController)activeFmcsaAbortController=null;
   try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}
