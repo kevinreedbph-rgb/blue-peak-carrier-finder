@@ -201,7 +201,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const verified=Array.from(todayVerifiedMcNumbers);
    if(verified.length)await pool.query("UPDATE carriers SET zero_day_verified=TRUE WHERE UPPER(state)=$1 AND authority_start_date=$2::date AND mc_number=ANY($3::text[])",[selectedState,scanDate,verified]);
   }
-  if(imported>0&&mode==='last-5-months')
+  if(imported>0&&mode==='last-5-months'){
    await updateFmcsaSyncJob('running','Finalizing '+selectedState+' records only...',null,null);
    await assertFmcsaNotStopping();
    await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1 AND UPPER(state)=$2",[started,selectedState]);
