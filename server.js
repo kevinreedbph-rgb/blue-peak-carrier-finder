@@ -4,7 +4,7 @@ const {Pool}=require('pg'), bcrypt=require('bcryptjs'), crypto=require('crypto')
 const app=express(), pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.NODE_ENV==='production'?{rejectUnauthorized:false}:false});
 app.set('trust proxy',1); app.use(helmet({contentSecurityPolicy:false})); app.use(express.json({limit:'16mb'})); app.use(session({store:new PgSession({pool,createTableIfMissing:true}),secret:process.env.SESSION_SECRET||'change-this-secret',resave:false,saveUninitialized:false,cookie:{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',maxAge:43200000}})); app.use(express.static(__dirname));app.get('/',(req,res)=>res.sendFile(__dirname+'/index.html')); 
 async function init(){await pool.query(`CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT,role TEXT NOT NULL CHECK(role IN('admin','member')),active BOOLEAN NOT NULL DEFAULT TRUE,access_expires_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),last_login_at TIMESTAMPTZ,expiry_count INT DEFAULT 0); CREATE TABLE IF NOT EXISTS access_keys(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,key_hash TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS carriers(id BIGSERIAL PRIMARY KEY,mc_number TEXT UNIQUE,dot_number TEXT,legal_name TEXT,operating_status TEXT,state TEXT,city TEXT,phone TEXT,email TEXT,equipment TEXT,authority_start_date DATE,source_updated_at TIMESTAMPTZ,company_officer_1 TEXT,company_officer_2 TEXT,total_drivers INTEGER,truck_units INTEGER,general_freight BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE IF NOT EXISTS activity_logs(id BIGSERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE SET NULL,email TEXT,action TEXT,details JSONB DEFAULT '{}'::jsonb,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS fmcsa_sync_jobs(id INT PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,stage TEXT,started_at TIMESTAMPTZ,finished_at TIMESTAMPTZ,result JSONB,error TEXT);`);
-await pool.query(`ALTER TABLE carriers ADD COLUMN IF NOT EXISTS company_officer_1 TEXT, ADD COLUMN IF NOT EXISTS company_officer_2 TEXT, ADD COLUMN IF NOT EXISTS total_drivers INTEGER, ADD COLUMN IF NOT EXISTS truck_units INTEGER, ADD COLUMN IF NOT EXISTS general_freight BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ`); await pool.query(`UPDATE carriers SET created_at='-infinity'::timestamptz WHERE created_at IS NULL`); await pool.query(`ALTER TABLE carriers ALTER COLUMN created_at SET DEFAULT NOW(), ALTER COLUMN created_at SET NOT NULL`); const email=(process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com').toLowerCase(), pw=process.env.ADMIN_PASSWORD; const r=await pool.query('SELECT id FROM users WHERE email=$1',[email]); if(!r.rowCount&&pw) await pool.query("INSERT INTO users(email,password_hash,role) VALUES($1,$2,'admin')",[email,await bcrypt.hash(pw,12)]); else if(!r.rowCount) console.warn('Set ADMIN_PASSWORD to bootstrap the admin account.');}
+await pool.query(`ALTER TABLE carriers ADD COLUMN IF NOT EXISTS company_officer_1 TEXT, ADD COLUMN IF NOT EXISTS company_officer_2 TEXT, ADD COLUMN IF NOT EXISTS total_drivers INTEGER, ADD COLUMN IF NOT EXISTS truck_units INTEGER, ADD COLUMN IF NOT EXISTS general_freight BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ`); await pool.query(`UPDATE carriers SET created_at='-infinity'::timestamptz WHERE created_at IS NULL`); await pool.query(`ALTER TABLE carriers ALTER COLUMN created_at SET DEFAULT NOW(), ALTER COLUMN created_at SET NOT NULL`); const email=(process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com').toLowerCase(), pw=process.env.ADMIN_PASSWORD; const r=await pool.query('SELECT id FROM users WHERE email=$1',[email]); if(!r.rowCount&&pw) await pool.query("INSERT INTO users(email,password_hash,role) VALUES($1,$2,'admin')",[email,await bcrypt.hash(pw,12)]); else if(!r.rowCount) console.warn('Set ADMIN_PASSWORD to bootstrap the admin account.'); const recoveryClient=await pool.connect(); try{const guard=await recoveryClient.query("SELECT pg_try_advisory_lock(74025126) AS locked"); if(guard.rows[0].locked){await recoveryClient.query("UPDATE fmcsa_sync_jobs SET status='stopped',stage='Previous FMCSA scan was interrupted by a server restart.',finished_at=NOW() WHERE id=1 AND status IN ('running','stopping')"); await recoveryClient.query("SELECT pg_advisory_unlock(74025126)");}}finally{recoveryClient.release();}}
 const auth=(q,s,n)=>q.session.user?n():s.status(401).json({error:'Please log in.'}); const admin=(q,s,n)=>q.session.user?.role==='admin'?n():s.status(403).json({error:'Admin access required.'});
 async function log(q,action,details={}){await pool.query('INSERT INTO activity_logs(user_id,email,action,details) VALUES($1,$2,$3,$4)',[q.session.user?.id||null,q.session.user?.email||null,action,JSON.stringify(details)]);} const safe=u=>({id:u.id,email:u.email,role:u.role,active:u.active,access_expires_at:u.access_expires_at,last_login_at:u.last_login_at,expiry_count:u.expiry_count});
 app.get('/api/health',(q,s)=>s.json({ok:true}));
@@ -22,15 +22,19 @@ app.post('/api/admin/import-csv',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{const c
 const FMCSA={census:'az4n-8mr2',authority:'inys-ebih',history:'yu5v-wbh6'};
 let activeFmcsaAbortController=null;
 function fmcsaStoppedError(){const e=Error('FMCSA scan stopped by administrator.');e.code='FMCSA_SCAN_STOPPED';return e;}
+const fmcsaResponseControls=new WeakMap();
 async function fmcsaFetch(url){
- const requestController=new AbortController();
- const timeout=setTimeout(()=>requestController.abort(),60000);
- const active=activeFmcsaAbortController;
+ const requestController=new AbortController(),timeout=setTimeout(()=>requestController.abort(),60000),active=activeFmcsaAbortController;
  const stopListener=()=>requestController.abort();
  if(active){if(active.signal.aborted){clearTimeout(timeout);throw fmcsaStoppedError();}active.signal.addEventListener('abort',stopListener,{once:true});}
- try{return await fetch(url,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:requestController.signal});}
- catch(e){if(active?.signal.aborted)throw fmcsaStoppedError();if(requestController.signal.aborted)throw Error('FMCSA request timed out after 60 seconds.');throw e;}
- finally{clearTimeout(timeout);if(active)active.signal.removeEventListener('abort',stopListener);}
+ try{const response=await fetch(url,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:requestController.signal});fmcsaResponseControls.set(response,{requestController,timeout,active,stopListener});return response;}
+ catch(e){clearTimeout(timeout);if(active)active.signal.removeEventListener('abort',stopListener);if(active?.signal.aborted)throw fmcsaStoppedError();if(requestController.signal.aborted)throw Error('FMCSA request timed out after 60 seconds.');throw e;}
+}
+async function fmcsaReadBody(response,asJson){
+ const control=fmcsaResponseControls.get(response);
+ try{return asJson?await response.json():await response.text();}
+ catch(e){if(control?.active?.signal.aborted)throw fmcsaStoppedError();if(control?.requestController.signal.aborted)throw Error('FMCSA response timed out after 60 seconds.');throw e;}
+ finally{if(control){clearTimeout(control.timeout);if(control.active)control.active.signal.removeEventListener('abort',control.stopListener);fmcsaResponseControls.delete(response);}}
 }
 async function assertFmcsaNotStopping(){
  if(activeFmcsaAbortController?.signal.aborted)throw fmcsaStoppedError();
@@ -49,7 +53,7 @@ async function diagnoseAuthorityCensusJoin(authByDot){
  u.searchParams.set('$limit','100');
  const r=await fmcsaFetch(u);
  if(!r.ok)throw Error('FMCSA DOT join preflight returned HTTP '+r.status);
- const rows=await r.json();
+ const rows=await fmcsaReadBody(r,true);
  if(!Array.isArray(rows))throw Error('FMCSA DOT join preflight returned an unexpected response.');
  const found=new Set(rows.map(x=>normalizeDotNumber(x.dot_number)).filter(Boolean));
  return {sampled:sampleDots.length,matches:sampleDots.filter(dot=>found.has(dot)).length};
@@ -69,14 +73,14 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
    try{
     r=await fmcsaFetch(u);
     if(r.ok)break;
-    const detail=await r.text().catch(()=> '');
+    const detail=await fmcsaReadBody(r,false).catch(()=> '');
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+r.status+(detail?' — '+detail.slice(0,350):''));
     if(![429,500,502,503,504].includes(r.status))throw lastError;
    }catch(e){if(e.code==='FMCSA_SCAN_STOPPED')throw e;lastError=e;if(attempt===3)throw lastError;}
    if(attempt<3)await new Promise(resolve=>setTimeout(resolve,1000*Math.pow(2,attempt)));
   }
   if(!r||!r.ok)throw lastError||Error('FMCSA request failed for '+dataset);
-  const rows=await r.json();
+  const rows=await fmcsaReadBody(r,true);
   if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
   await assertFmcsaNotStopping();
   if(rows.length)await onRows(rows);
