@@ -205,11 +205,13 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   const eligibleMcNumbers=new Set(),blockedMcNumbers=new Set(),latestNonActiveByMc=new Map();
   for(const arr of authByDot.values())for(const a of arr){
    const event=latestHistoryByDocket.get(a.docket);
-   const currentStatus=String(a.currentStatus||'').trim().toUpperCase();
-   const isActive=currentStatus==='ACTIVE'&&event&&!event.latestConflict&&event.latestStatus==='ACTIVE';
+   // AuthHist is the dated event history for each individual authority docket.
+   // The Carrier "All With History" feed can contain repeated historical rows;
+   // do not let an older ACTIVE row override a newer PENDING/INACTIVE event.
+   const isActive=!!event&&!event.latestConflict&&event.latestStatus==='ACTIVE';
    if(isActive){eligibleMcNumbers.add(a.mc);continue;}
    blockedMcNumbers.add(a.mc);
-   const status=currentStatus&&currentStatus!=='ACTIVE'?currentStatus:(!event?'UNKNOWN':event.latestConflict?'CONFLICT':event.latestStatus||'UNKNOWN');
+   const status=!event?'UNKNOWN':event.latestConflict?'CONFLICT':event.latestStatus||'UNKNOWN';
    const prior=latestNonActiveByMc.get(a.mc),eventDate=event?.latestDate||'';
    if(!prior||eventDate>prior.latestDate)latestNonActiveByMc.set(a.mc,{latestDate:eventDate,status});
    else if(eventDate===prior.latestDate&&status!==prior.status)prior.status='CONFLICT';
@@ -235,12 +237,10 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const authorities=authByDot.get(dot)||[];
    if(authorities.length)matchedCensusRows++;
    for(const a of authorities){
-    // A carrier is eligible when this specific property docket is currently ACTIVE.
-    // Other pending/inactive dockets belonging to the same MC must not suppress it.
+    // The latest dated FMCSA AuthHist event is the status authority for this docket.
+    // Never accept a stale ACTIVE row from the Carrier All-With-History feed.
     const latest=latestHistoryByDocket.get(a.docket);
-    // Enforce the current FMCSA Authority status at the final import gate too.
-    // History can still show ACTIVE after the live authority has moved to PENDING.
-    if(!eligibleMcNumbers.has(a.mc)||a.currentStatus!=='ACTIVE'||!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE')continue;
+    if(!eligibleMcNumbers.has(a.mc)||!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE')continue;
     if(seenMcNumbers.has(a.mc))continue;
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
