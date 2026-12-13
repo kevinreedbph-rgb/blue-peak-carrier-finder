@@ -152,7 +152,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   await updateFmcsaSyncJob('running','Step 3/3: Looking up original Granted dates for '+selectedState+' MC authorities...',null,null);
   for(let i=0;i<docketChunks.length;i++){
    const quotedDockets=docketChunks[i].map(x=>"'"+x.replace(/'/g,"''")+"'").join(',');
-   const where="upper(reason) = 'GRANTED' AND upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND docket_number IN ("+quotedDockets+")";
+   const where="upper(op_auth_status) = 'ACTIVE' AND upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND docket_number IN ("+quotedDockets+")";
    await socrataEach(FMCSA.history,where,"docket_number,min(status_change_date) as authority_start_date","docket_number","docket_number",async rows=>{
     historyRows+=rows.length;
     for(const h of rows){
