@@ -25,11 +25,16 @@ async function socrataRows(dataset,where,select,order){
  for(;;){
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
   u.searchParams.set('$limit',String(limit));u.searchParams.set('$offset',String(offset));
-  if(where)u.searchParams.set('$where',where);if(select)u.searchParams.set('$select',select);if(order)u.searchParams.set('$order',order);
+  if(where)u.searchParams.set('$where',where);
+  if(select)u.searchParams.set('$select',select);
+  if(order)u.searchParams.set('$order',order);
   const r=await fetch(u,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'}});
   if(!r.ok)throw Error('FMCSA dataset '+dataset+' returned HTTP '+r.status);
-  const rows=await r.json();if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
-  all.push(...rows);if(rows.length<limit)break;offset+=rows.length;
+  const rows=await r.json();
+  if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
+  all.push(...rows);
+  if(rows.length<limit)break;
+  offset+=rows.length;
  }
  return all;
 }
@@ -40,20 +45,65 @@ async function runFmcsaSync(){
  try{
   const [census,authorities,history]=await Promise.all([
    socrataRows(FMCSA.census,"status_code = 'A' AND crgo_genfreight = 'Y' AND truck_units IN ('1','2')",
-    "dot_number,legal_name,phy_city,phy_state,phone,email_address,company_officer_1,company_officer_2,total_drivers,truck_units,crgo_genfreight,docket1prefix,docket1,docket2prefix,docket2,docket3prefix,docket3","dot_number"),
+    "dot_number,legal_name,phy_city,phy_state,phone,email_address,company_officer_1,company_officer_2,total_drivers,truck_units,crgo_genfreight","dot_number"),
    socrataRows(FMCSA.authority,"upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) not like '%HOUSEHOLD%'",
     "docket_number,usdot_number,op_auth_type,op_auth_status","docket_number"),
    socrataRows(FMCSA.history,"upper(op_auth_status) = 'ACTIVE'",
     "docket_number,op_auth_status,status_change_date","docket_number,status_change_date")
   ]);
+  if(!census.length||!authorities.length)throw Error('FMCSA returned an empty baseline; existing records were left untouched.');
   const startByDocket=new Map();
-  for(const h of history){const d=String(h.docket_number||'').toUpperCase(),v=String(h.status_change_date||'');if(!d||!/^\d{8}$/.test(v))continue;const iso=v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);if(!startByDocket.has(d)||iso<startByDocket.get(d))startByDocket.set(d,iso);}
+  for(const h of history){
+   const d=String(h.docket_number||'').toUpperCase(),v=String(h.status_change_date||'');
+   if(!d||!/^\d{8}$/.test(v))continue;
+   const iso=v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);
+   if(!startByDocket.has(d)||iso<startByDocket.get(d))startByDocket.set(d,iso);
+  }
   const authByDot=new Map();
-  for(const a of authorities){const dot=String(a.usdot_number||'').trim(),docket=String(a.docket_number||'').trim().toUpperCase();if(!dot||!/^MC/.test(docket))continue;const arr=authByDot.get(dot)||[];arr.push({docket,status:a.op_auth_status||'UNKNOWN'});authByDot.set(dot,arr);}
-  const batch=[];const flush=async()=>{
+  for(const a of authorities){
+   const dot=String(a.usdot_number||'').trim(),docket=String(a.docket_number||'').trim().toUpperCase();
+   if(!dot||!/^MC/.test(docket))continue;
+   const arr=authByDot.get(dot)||[];
+   arr.push({docket,status:a.op_auth_status||'UNKNOWN'});
+   authByDot.set(dot,arr);
+  }
+  const batch=[];
+  const flush=async()=>{
    if(!batch.length)return;
    const vals=[],groups=[];let p=1;
-   for(const x of batch){groups.push('('+Array.from({length:15},()=>'
+   for(const x of batch){
+    groups.push('('+Array.from({length:15},()=>String.fromCharCode(36)+p++).join(',')+',NOW())');
+    vals.push(...x);
+   }
+   await pool.query("INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,source_updated_at) VALUES "+groups.join(',')+" ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=EXCLUDED.phone,email=EXCLUDED.email,equipment=EXCLUDED.equipment,authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW()",vals);
+   imported+=batch.length;batch.length=0;
+  };
+  for(const x of census){
+   const dot=String(x.dot_number||'').trim();if(!dot)continue;
+   for(const a of (authByDot.get(dot)||[])){
+    const mc=a.docket.replace(/\s+/g,'');
+    if(!/^MC\d+/.test(mc))continue;
+    const trucks=Number(x.truck_units);if(![1,2].includes(trucks))continue;
+    batch.push([mc,dot,x.legal_name||null,a.status||null,x.phy_state||null,x.phy_city||null,x.phone||null,x.email_address||null,null,startByDocket.get(a.docket)||null,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,trucks,true]);
+    if(batch.length>=500)await flush();
+   }
+  }
+  await flush();
+  await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1",[started]);
+  await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({imported,census_rows:census.length,authority_rows:authorities.length,history_rows:history.length,started_at:started.toISOString()})]);
+  return {ok:true,imported,censusRows:census.length,authorityRows:authorities.length,historyRows:history.length};
+ }finally{await pool.query("SELECT pg_advisory_unlock(74025126)");}
+}
+async function scheduledScan(){
+ try{
+  if(process.env.FMCSA_SYNC_ENABLED!=='true'){console.log('FMCSA sync disabled. Set FMCSA_SYNC_ENABLED=true after deployment validation.');return;}
+  const result=await runFmcsaSync();console.log('FMCSA sync result:',result);
+ }catch(e){console.error('FMCSA sync error:',e.message);}
+}
+app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
+ try{const result=await runFmcsaSync();s.json(result);}
+ catch(e){console.error('Manual FMCSA sync failed:',e);s.status(502).json({error:'FMCSA sync failed. Check server logs.',detail:e.message});}
+})));
 cron.schedule(process.env.FMCSA_CRON||'0 5 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
 const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
 +p++).join(',')+')');vals.push(...x);}
