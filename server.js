@@ -341,7 +341,7 @@ app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>
  const job=await pool.query("SELECT status,stage,started_at,finished_at,result,error FROM fmcsa_sync_jobs WHERE id=1");
  s.json({generated_at:new Date().toISOString(),totals,states:r.rows,scan:job.rows[0]||{status:'idle',stage:'No scan has been started.'}});
 })));
-app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,async()=>{
+app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  const controller=activeFmcsaAbortController;
  if(controller&&!controller.signal.aborted)controller.abort();
  const nextStatus=controller?'stopping':'stopped';
@@ -350,11 +350,11 @@ app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,async()=>{
  if(!r.rowCount){const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'idle',stage:'No running scan.'});}
  s.json(r.rows[0]);
 }));
-app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,async()=>{
+app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  const r=await pool.query("SELECT status,stage,started_at,finished_at,result,error FROM fmcsa_sync_jobs WHERE id=1");
  s.json(r.rows[0]||{status:'idle',stage:'No scan has been started.'});
 }));
-app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,async()=>{
+app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  const requested=Array.isArray(q.body?.states)?q.body.states.map(x=>String(x).trim().toUpperCase()):[];
  const states=[...new Set(requested)];
  if(!states.length||states.some(x=>!US_STATE_CODES.has(x)))return s.status(400).json({error:'Select one or more valid US states, or select all 50 states.'});
@@ -406,7 +406,7 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
   }
  });
 })));
-app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,async()=>{
+app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  if(process.env.FMCSA_SYNC_ENABLED==='false')return s.status(503).json({error:'FMCSA sync is disabled by configuration.'});
  const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");
  if(['running','stopping'].includes(current.rows[0]?.status))return s.status(409).json({error:'A 50-state or single-state scan is already running.',...current.rows[0]});
