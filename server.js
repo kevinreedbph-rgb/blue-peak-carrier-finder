@@ -198,19 +198,26 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   }
   for(const [docket,event] of latestHistoryByDocket)if(event.firstGrantDate)startByDocket.set(docket,event.firstGrantDate);
   if(docketSet.size&&(!historyRows||!historyDateRows))throw Error('No valid operating-authority history rows matched the selected state. Existing ACTIVE records were left unchanged.');
-  const activeMcNumbers=new Set(),latestNonActiveByMc=new Map();
+  // A carrier MC is eligible only when every property-authority docket found
+  // for that MC is confirmed ACTIVE by both the live Authority feed and latest
+  // dated history. A single pending/inactive/conflicting docket blocks the MC;
+  // this prevents an ACTIVE secondary docket from re-importing a Pending MC.
+  const eligibleMcNumbers=new Set(),blockedMcNumbers=new Set(),latestNonActiveByMc=new Map();
   for(const arr of authByDot.values())for(const a of arr){
    const event=latestHistoryByDocket.get(a.docket);
    const currentStatus=String(a.currentStatus||'').trim().toUpperCase();
-   // Fail closed: current FMCSA Authority must say ACTIVE as well as the latest
-   // dated history event for this exact property docket. History alone can lag.
-   if(currentStatus==='ACTIVE'&&event&&!event.latestConflict&&event.latestStatus==='ACTIVE'){activeMcNumbers.add(a.mc);continue;}
+   const isActive=currentStatus==='ACTIVE'&&event&&!event.latestConflict&&event.latestStatus==='ACTIVE';
+   if(isActive){eligibleMcNumbers.add(a.mc);continue;}
+   blockedMcNumbers.add(a.mc);
    const status=currentStatus&&currentStatus!=='ACTIVE'?currentStatus:(!event?'UNKNOWN':event.latestConflict?'CONFLICT':event.latestStatus||'UNKNOWN');
    const prior=latestNonActiveByMc.get(a.mc),eventDate=event?.latestDate||'';
    if(!prior||eventDate>prior.latestDate)latestNonActiveByMc.set(a.mc,{latestDate:eventDate,status});
    else if(eventDate===prior.latestDate&&status!==prior.status)prior.status='CONFLICT';
   }
-  const nonActiveEntries=Array.from(latestNonActiveByMc.entries()).filter(([mc])=>!activeMcNumbers.has(mc)).map(([mc,event])=>[mc,event.status]);
+  // Fail closed at MC level: any non-active docket blocks that MC even if
+  // another docket for the same MC appears ACTIVE in a separate FMCSA row.
+  for(const mc of blockedMcNumbers)eligibleMcNumbers.delete(mc);
+  const nonActiveEntries=Array.from(latestNonActiveByMc.entries()).map(([mc,event])=>[mc,event.status]);
   for(const part of chunks(nonActiveEntries,250)){
    if(!part.length)continue;
    const mcNumbers=part.map(x=>x[0]),statuses=part.map(x=>x[1]);
@@ -233,7 +240,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     const latest=latestHistoryByDocket.get(a.docket);
     // Enforce the current FMCSA Authority status at the final import gate too.
     // History can still show ACTIVE after the live authority has moved to PENDING.
-    if(a.currentStatus!=='ACTIVE'||!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE')continue;
+    if(!eligibleMcNumbers.has(a.mc)||a.currentStatus!=='ACTIVE'||!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE')continue;
     if(seenMcNumbers.has(a.mc))continue;
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
