@@ -53,7 +53,7 @@ async function runFmcsaSync(){
   const batch=[];const flush=async()=>{
    if(!batch.length)return;
    const vals=[],groups=[];let p=1;
-   for(const x of batch){groups.push('('+Array.from({length:14},()=>'
+   for(const x of batch){groups.push('('+Array.from({length:15},()=>'
 cron.schedule(process.env.FMCSA_CRON||'0 5 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
 const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
 +p++).join(',')+')');vals.push(...x);}
