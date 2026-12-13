@@ -250,6 +250,33 @@ async function updateFmcsaSyncJob(status,stage,result,error){
  await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,$1,$2,CASE WHEN $1='running' THEN NOW() ELSE NULL END,CASE WHEN $1 IN ('completed','failed','stopped') THEN NOW() ELSE NULL END,$3,$4) ON CONFLICT(id) DO UPDATE SET status=CASE WHEN fmcsa_sync_jobs.status='stopping' AND EXCLUDED.status='running' THEN 'stopping' ELSE EXCLUDED.status END,stage=CASE WHEN fmcsa_sync_jobs.status='stopping' AND EXCLUDED.status='running' THEN fmcsa_sync_jobs.stage ELSE EXCLUDED.stage END,finished_at=EXCLUDED.finished_at,result=COALESCE(EXCLUDED.result,fmcsa_sync_jobs.result),error=EXCLUDED.error",
  [status,stage||null,result?JSON.stringify(result):null,error||null]);
 }
+app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
+ const states=Array.from(US_STATE_CODES);
+ const r=await pool.query(`
+ WITH state_list AS (SELECT unnest($1::text[]) AS state),
+ coverage AS (
+  SELECT UPPER(state) AS state,
+   COUNT(*) FILTER (WHERE UPPER(COALESCE(operating_status,''))='ACTIVE')::int AS active_all,
+   COUNT(*) FILTER (WHERE UPPER(COALESCE(operating_status,''))='ACTIVE' AND general_freight=TRUE)::int AS active_general_freight,
+   COUNT(*) FILTER (WHERE authority_start_date >= CURRENT_DATE - INTERVAL '5 months' AND authority_start_date <= CURRENT_DATE)::int AS recent_five_months,
+   COUNT(*) FILTER (WHERE phone IS NOT NULL AND BTRIM(phone)<>'')::int AS with_phone,
+   COUNT(*) FILTER (WHERE email IS NOT NULL AND BTRIM(email)<>'')::int AS with_email,
+   COUNT(*) FILTER (WHERE equipment IS NOT NULL AND BTRIM(equipment)<>'')::int AS with_equipment,
+   COUNT(*) FILTER (WHERE authority_start_date IS NULL)::int AS missing_authority_date
+  FROM carriers GROUP BY UPPER(state)
+ )
+ SELECT l.state,COALESCE(c.active_all,0) AS active_all,
+  COALESCE(c.active_general_freight,0) AS active_general_freight,
+  COALESCE(c.recent_five_months,0) AS recent_five_months,
+  COALESCE(c.with_phone,0) AS with_phone,COALESCE(c.with_email,0) AS with_email,
+  COALESCE(c.with_equipment,0) AS with_equipment,
+  COALESCE(c.missing_authority_date,0) AS missing_authority_date
+ FROM state_list l LEFT JOIN coverage c USING(state) ORDER BY l.state
+ `,[states]);
+ const totals=r.rows.reduce((a,x)=>{for(const k of ['active_all','active_general_freight','recent_five_months','with_phone','with_email','with_equipment','missing_authority_date'])a[k]+=Number(x[k]||0);return a;},{active_all:0,active_general_freight:0,recent_five_months:0,with_phone:0,with_email:0,with_equipment:0,missing_authority_date:0});
+ const job=await pool.query("SELECT status,stage,started_at,finished_at,result,error FROM fmcsa_sync_jobs WHERE id=1");
+ s.json({generated_at:new Date().toISOString(),totals,states:r.rows,scan:job.rows[0]||{status:'idle',stage:'No scan has been started.'}});
+})));
 app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const r=await pool.query("UPDATE fmcsa_sync_jobs SET status='stopping',stage='Stop requested. Cancelling the current FMCSA request...',error=NULL WHERE id=1 AND status='running' RETURNING id");
  if(r.rowCount&&activeFmcsaAbortController&&!activeFmcsaAbortController.signal.aborted)activeFmcsaAbortController.abort();
