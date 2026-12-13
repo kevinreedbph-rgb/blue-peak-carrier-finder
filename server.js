@@ -160,9 +160,15 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
      const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket),status=String(a.op_auth_status||'UNKNOWN').trim();
      if(!dot||!censusByDot.has(dot))continue;
      if(!mc){invalidMcDockets++;continue;}
-     statusByMc.set(mc,status);
+     // Motus All With History can contain duplicate rows for one docket.
+     // Never let a later ACTIVE duplicate overwrite a Pending/Inactive row.
+     const priorMcStatus=statusByMc.get(mc);
+     if(!priorMcStatus)statusByMc.set(mc,status.toUpperCase());
+     else if(priorMcStatus!==status.toUpperCase())statusByMc.set(mc,priorMcStatus==='ACTIVE'?status.toUpperCase():(status.toUpperCase()==='ACTIVE'?priorMcStatus:'CONFLICT'));
      const arr=authByDot.get(dot)||[];
-     if(!arr.some(x=>x.docket===docket))arr.push({docket,mc,status});
+     const existing=arr.find(x=>x.docket===docket);
+     if(!existing)arr.push({docket,mc,status:status.toUpperCase()});
+     else if(existing.status!==status.toUpperCase())existing.status=existing.status==='ACTIVE'?status.toUpperCase():(status.toUpperCase()==='ACTIVE'?existing.status:'CONFLICT');
      authByDot.set(dot,arr);
     }
    });
@@ -242,7 +248,9 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const authorities=authByDot.get(dot)||[];
    if(authorities.length)matchedCensusRows++;
    for(const a of authorities){
-    if(String(a.status).toUpperCase()!=='ACTIVE')continue;
+    // Require every Motus row seen for this MC to agree it is ACTIVE.
+    // Any duplicate Pending/Inactive/ambiguous status fails closed.
+    if(String(a.status).toUpperCase()!=='ACTIVE'||statusByMc.get(a.mc)!=='ACTIVE')continue;
     if(seenMcNumbers.has(a.mc))continue;
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
