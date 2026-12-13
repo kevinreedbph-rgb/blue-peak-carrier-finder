@@ -18,7 +18,7 @@ app.delete('/api/admin/members/:id',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{awai
 app.get('/api/admin/activity',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.json({activity:(await pool.query('SELECT email,action,details,created_at FROM activity_logs ORDER BY created_at DESC LIMIT 500')).rows}))));
 app.get('/api/admin/search-records',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.json({records:(await pool.query("SELECT email,details,created_at FROM activity_logs WHERE action='carrier_search' ORDER BY created_at DESC LIMIT 1000")).rows}))));
 app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{
- let w=["UPPER(COALESCE(c.operating_status,''))='ACTIVE'","c.general_freight=TRUE","c.truck_units BETWEEN 1 AND 2"];
+ let w=["UPPER(COALESCE(c.operating_status,''))='ACTIVE'","c.general_freight=TRUE"];
  let a=[q.session.user.id];
  const userParam='$1';
  const leadMode=q.query.lead_status||'new';
@@ -106,7 +106,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
  let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0,missingGrantDate=0;
  try{
   const censusByDot=new Map();
-  const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND truck_units IN ('1','2') AND upper(phy_state) = '"+selectedState+"'";
+  const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND upper(phy_state) = '"+selectedState+"'";
   await updateFmcsaSyncJob('running','Step 1/3: Loading eligible active general-freight carriers in '+selectedState+' only...',null,null);
   console.log('FMCSA: loading eligible Census rows for '+selectedState+'.');
   await socrataEach(FMCSA.census,censusWhere,
@@ -114,8 +114,8 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    "dot_number",null,async rows=>{
     censusRows+=rows.length;
     for(const x of rows){
-     const dot=normalizeDotNumber(x.dot_number),trucks=Number(String(x.truck_units||'').trim());
-     if(!dot||![1,2].includes(trucks)||censusByDot.has(dot))continue;
+     const dot=normalizeDotNumber(x.dot_number);
+     if(!dot||censusByDot.has(dot))continue;
      censusByDot.set(dot,x);
     }
    },async(total)=>{const stage='Step 1/3: '+selectedState+' Census rows checked: '+total+'; eligible DOTs: '+censusByDot.size;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
@@ -185,7 +185,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     if(mode==='today'&&grantDay!==todayUtc)continue;
     if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
-    batch.push([a.mc,dot,x.legal_name||null,a.status||'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,Number(x.truck_units),true]);
+    batch.push([a.mc,dot,x.legal_name||null,a.status||'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,(x.truck_units!==undefined&&x.truck_units!==null&&String(x.truck_units).trim()!==''?Number(x.truck_units):null),true]);
     if(batch.length>=500)await flush();
    }
   }
@@ -218,12 +218,12 @@ async function scheduledScan(){
    const state=states[i];
    const status=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
    if(status.rows[0]?.status==='stopping')break;
-   await updateFmcsaSyncJob('running','Daily Today scan: state '+(i+1)+'/50 — '+state+'.',null,null);
+   await updateFmcsaSyncJob('running','Daily 0-5 month refresh: state '+(i+1)+'/50 — '+state+'.',null,null);
    try{
-    const result=await runFmcsaSync(state,'today');
+    const result=await runFmcsaSync(state,'last-5-months');
     if(result.skipped)throw Error(result.reason||'A scan is already running.');
     results.push({state,imported:result.imported||0});
-    console.log('Daily Today scan '+(i+1)+'/50 completed for '+state+': '+(result.imported||0)+' new MC grants.');
+    console.log('Daily 0-5 month refresh '+(i+1)+'/50 completed for '+state+': '+(result.imported||0)+' matching active MC records.');
    }catch(e){
     if(e.code==='FMCSA_SCAN_STOPPED')break;
     failures.push({state,error:e.message});
@@ -237,10 +237,10 @@ async function scheduledScan(){
   }else if(failures.length){
    await updateFmcsaSyncJob('failed','Daily 50-state Today scan finished with '+failures.length+' state error(s).',summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
   }else{
-   await updateFmcsaSyncJob('completed','Daily Today scan completed for all 50 states.',summary,null);
+   await updateFmcsaSyncJob('completed','Daily 0-5 month refresh completed for all 50 states.',summary,null);
   }
  }catch(e){
-  await updateFmcsaSyncJob('failed','Daily 50-state Today scan failed.',null,e.message).catch(dbError=>console.error('Could not save scheduled scan result:',dbError));
+  await updateFmcsaSyncJob('failed','Daily 50-state 0-5 month refresh failed.',null,e.message).catch(dbError=>console.error('Could not save scheduled scan result:',dbError));
   console.error('Scheduled 50-state FMCSA scan error:',e);
  }
 }
