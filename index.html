@@ -22,7 +22,7 @@ main{max-width:1440px;margin:auto;padding:34px clamp(16px,4vw,56px) 70px}.hero{d
 @media(max-width:850px){#app{grid-template-columns:1fr}.dash-side{padding:12px;gap:8px}.dash-brand{padding:5px 8px 10px}.dash-nav{grid-template-columns:repeat(2,minmax(0,1fr))}.dash-side .dash-logout{margin-top:0}.dash-stats{grid-template-columns:1fr 1fr}}
 @media(max-width:520px){.dash-stats{grid-template-columns:1fr}.dash-main{padding:14px}}</style></head>
 <body>
-<header class="topbar"><a class="brand" href="#"><span class="logo">BP</span><span>BLUE PEAK HOLDING LLC<small>Carrier Finder · Dispatch Management</small></span></a><nav class="nav"><a href="#platform">Platform</a><a href="#pricing">Pricing</a><a href="#access">Team Access</a><a class="navbtn" href="#access">Sign In</a><a href="#duplicatePanel">⧉ &nbsp; Duplicate Checker</a><a href="#followupPanel" onclick="loadFollowups()">◷ &nbsp; Follow-up Reminders</a><a id="assignmentNav" class="hidden" href="#assignmentPanel" onclick="loadAssignments()">⇄ &nbsp; Lead Assignment</a><a id="performanceNav" class="hidden" href="#performancePanel" onclick="loadPerformance()">▤ &nbsp; Team Performance</a></nav></header>
+<header class="topbar"><a class="brand" href="#"><span class="logo">BP</span><span>BLUE PEAK HOLDING LLC<small>Carrier Finder · Dispatch Management</small></span></a><nav class="nav"><a href="#platform">Platform</a><a href="#pricing">Pricing</a><a href="#access">Team Access</a><a class="navbtn" href="#access">Sign In</a></nav></header>
 <main>
 <section id="paymentFront" class="panel">
 <div class="section-head" style="margin-top:0"><div><div class="eyebrow">Payment options</div><h2>Monthly Plan Payment</h2><p>Choose a supported payment method. Request the current verified account details by email before sending payment.</p></div></div>
@@ -46,7 +46,7 @@ main{max-width:1440px;margin:auto;padding:34px clamp(16px,4vw,56px) 70px}.hero{d
 <aside class="dash-side"><div class="dash-brand">▲ BLUE PEAK<span>HOLDING LLC</span></div><nav class="dash-nav">
 <a href="#dashboardHome">⌂ &nbsp; Dashboard</a><a href="#carrierSearchPanel">⌕ &nbsp; Carrier Search</a>
 <button type="button" onclick="toggleDailyNew();document.getElementById('carrierSearchPanel').scrollIntoView({behavior:'smooth'})">▣ &nbsp; New Leads</button>
-<a href="#paymentApp">＄ &nbsp; Payment Methods</a><a href="#admin">⚙ &nbsp; Admin Control</a></nav>
+<a href="#paymentApp">＄ &nbsp; Payment Methods</a><a href="#admin">⚙ &nbsp; Admin Control</a><a href="#duplicatePanel">⧉ &nbsp; Duplicate Checker</a><a href="#followupPanel" onclick="loadFollowups()">◷ &nbsp; Follow-up Reminders</a><a id="assignmentNav" class="hidden" href="#assignmentPanel" onclick="loadAssignments()">⇄ &nbsp; Lead Assignment</a><a id="performanceNav" class="hidden" href="#performancePanel" onclick="loadPerformance()">▤ &nbsp; Team Performance</a></nav>
 <button class="secondary dash-logout" onclick="logout()">⇥ &nbsp; Log out</button></aside>
 <div class="dash-main"><div class="dash-top" id="dashboardHome"><div><strong>Welcome to Blue Peak Holding LLC</strong><small>Carrier Finder & Dispatch Management</small></div><span>● Secure workspace</span></div>
 <section class="dash-hero"><h1>Find. Connect. Grow.</h1><p>Carrier Finder & Dispatch Management System · United States</p></section>
