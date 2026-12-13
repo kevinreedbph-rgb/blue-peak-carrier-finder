@@ -72,7 +72,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     const detail=await r.text().catch(()=> '');
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+r.status+(detail?' — '+detail.slice(0,350):''));
     if(![429,500,502,503,504].includes(r.status))throw lastError;
-   }catch(e){lastError=e;if(attempt===3)throw lastError;}
+   }catch(e){if(e.code==='FMCSA_SCAN_STOPPED')throw e;lastError=e;if(attempt===3)throw lastError;}
    if(attempt<3)await new Promise(resolve=>setTimeout(resolve,1000*Math.pow(2,attempt)));
   }
   if(!r||!r.ok)throw lastError||Error('FMCSA request failed for '+dataset);
