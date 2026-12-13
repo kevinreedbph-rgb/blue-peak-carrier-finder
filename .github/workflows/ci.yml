@@ -1,0 +1,25 @@
+name: Blue Peak CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check server JavaScript syntax
+        run: node --check server.js
+      - name: Extract dashboard JavaScript
+        run: |
+          node -e "const fs=require('fs'); const html=fs.readFileSync('index.html','utf8'); const match=html.match(/<script>([\\s\\S]*?)<\\/script>/); if(!match) throw new Error('Inline dashboard script not found'); fs.writeFileSync('/tmp/dashboard.js',match[1]);"
+      - name: Check dashboard JavaScript syntax
+        run: node --check /tmp/dashboard.js

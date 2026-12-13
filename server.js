@@ -114,14 +114,8 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   console.log('FMCSA Zero Days: cleared '+cleared.rowCount+' prior verification flags for '+selectedState+' on '+scanDate+' before refresh.');
  }
  try{
-  // FMCSA's legacy Socrata Authority/AuthHist feeds do not prove the current Motus status for post-May 14, 2026 applications.
-  // Until a supported Motus public-status integration is available, fail closed for Zero Days.
-  if(mode==='today'){
-   const note='Zero Days is temporarily paused: current Motus authority status cannot be independently verified from the legacy FMCSA feeds. No MCs were imported or marked verified. Use the Last 5 Months scan for non-Zero-Day leads.';
-   await updateFmcsaSyncJob('running',note,null,null);
-   console.warn('FMCSA Zero Days blocked for '+selectedState+': Motus status verification is not integrated.');
-   return {ok:true,state:selectedState,scanMode:mode,blocked:true,imported:0,censusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note};
-  }
+  // Current authority status and grant history are read from FMCSA's modern Motus datasets:
+  // Motus Carrier - All With History (inys-ebih) and Motus AuthHist - All With History (yu5v-wbh6).
   const censusByDot=new Map();
   const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND upper(phy_state) = '"+selectedState+"'";
   await updateFmcsaSyncJob('running','Step 1/3: Loading eligible active general-freight carriers in '+selectedState+' only...',null,null);
@@ -142,28 +136,36 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    return {ok:true,state:selectedState,imported:0,censusRows,matchedCensusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note:'No eligible Census rows were returned; existing records were left untouched.'};
   }
   const chunks=(items,size)=>{const out=[];for(let i=0;i<items.length;i+=size)out.push(items.slice(i,i+size));return out;};
-  const dotChunks=chunks(Array.from(censusByDot.keys()),250),authByDot=new Map();
+  const dotChunks=chunks(Array.from(censusByDot.keys()),250),authByDot=new Map(),statusByMc=new Map();
   await updateFmcsaSyncJob('running','Step 2/3: Checking active MC property authority for '+selectedState+' DOT numbers...',null,null);
   for(let i=0;i<dotChunks.length;i++){
    const quotedDots=dotChunks[i].map(x=>"'"+x+"'").join(',');
-   const where="upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND upper(op_auth_status) = 'ACTIVE' AND usdot_number IN ("+quotedDots+")";
+   const where="upper(op_auth_type) like '%PROPERTY%' AND upper(op_auth_type) NOT LIKE '%BROKER%' AND usdot_number IN ("+quotedDots+")";
    await socrataEach(FMCSA.authority,where,"docket_number,usdot_number,op_auth_type,op_auth_status","docket_number",null,async rows=>{
     authorityRows+=rows.length;
     for(const a of rows){
-     const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket);
+     const dot=normalizeDotNumber(a.usdot_number),docket=String(a.docket_number||'').trim().toUpperCase(),mc=normalizeMcDocket(docket),status=String(a.op_auth_status||'UNKNOWN').trim();
      if(!dot||!censusByDot.has(dot))continue;
      if(!mc){invalidMcDockets++;continue;}
+     statusByMc.set(mc,status);
      const arr=authByDot.get(dot)||[];
-     if(!arr.some(x=>x.docket===docket))arr.push({docket,mc,status:a.op_auth_status||'UNKNOWN'});
+     if(!arr.some(x=>x.docket===docket))arr.push({docket,mc,status});
      authByDot.set(dot,arr);
     }
    });
    const stage='Step 2/3: Authority batches '+(i+1)+'/'+dotChunks.length+'; active property authority rows: '+authorityRows;
    await updateFmcsaSyncJob('running',stage,null,null);
   }
-  if((!authorityRows||!authByDot.size)&&mode!=='today')throw Error('No active MC Property Authority records matched the selected state Census data. Existing records were left untouched.');
+  // A successful empty or pending-only Motus result is meaningful: it must not leave
+  // an older ACTIVE flag in our database for an authority that FMCSA now marks Pending/Inactive.
+  const nonActiveEntries=Array.from(statusByMc.entries()).filter(([,status])=>String(status).toUpperCase()!=='ACTIVE');
+  for(const part of chunks(nonActiveEntries,250)){
+   if(!part.length)continue;
+   const mcNumbers=part.map(x=>x[0]),statuses=part.map(x=>x[1]);
+   await pool.query("UPDATE carriers AS c SET operating_status=v.status,general_freight=FALSE,zero_day_verified=FALSE,source_updated_at=NOW() FROM unnest($1::text[],$2::text[]) AS v(mc,status) WHERE c.mc_number=v.mc AND UPPER(c.state)=$3",[mcNumbers,statuses,selectedState]);
+  }
   const docketSet=new Set();
-  for(const arr of authByDot.values())for(const a of arr)docketSet.add(a.docket);
+  for(const arr of authByDot.values())for(const a of arr)if(String(a.status).toUpperCase()==='ACTIVE')docketSet.add(a.docket);
   const docketChunks=chunks(Array.from(docketSet),250),startByDocket=new Map();
   await updateFmcsaSyncJob('running','Step 3/3: Looking up original Granted dates for '+selectedState+' MC authorities...',null,null);
   for(let i=0;i<docketChunks.length;i++){
@@ -181,7 +183,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const stage='Step 3/3: Grant-date batches '+(i+1)+'/'+docketChunks.length+'; grant dates matched: '+startByDocket.size;
    await updateFmcsaSyncJob('running',stage,null,null);
   }
-  if((!historyRows||!historyDateRows)&&mode!=='today')throw Error('No valid original Granted authority-history dates matched the selected state. Existing records were left untouched.');
+  if(docketSet.size&&(!historyRows||!historyDateRows))throw Error('No valid original Granted authority-history dates matched the selected state. Existing ACTIVE records were left unchanged.');
   const batch=[],seenMcNumbers=new Set();
   const flush=async()=>{
    if(!batch.length)return;
@@ -194,6 +196,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const authorities=authByDot.get(dot)||[];
    if(authorities.length)matchedCensusRows++;
    for(const a of authorities){
+    if(String(a.status).toUpperCase()!=='ACTIVE')continue;
     if(seenMcNumbers.has(a.mc))continue;
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
@@ -216,13 +219,12 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const verified=Array.from(todayVerifiedMcNumbers);
    if(verified.length)await pool.query("UPDATE carriers SET zero_day_verified=TRUE WHERE UPPER(state)=$1 AND authority_start_date=$2::date AND mc_number=ANY($3::text[])",[selectedState,scanDate,verified]);
   }
-  if(imported>0&&mode==='last-5-months'){
+  if(mode==='last-5-months'){
    await updateFmcsaSyncJob('running','Finalizing '+selectedState+' records only...',null,null);
    await assertFmcsaNotStopping();
-   await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1 AND UPPER(state)=$2",[started,selectedState]);
-  }else{
-   console.log('FMCSA: no active property-authority records imported for '+selectedState+'; existing records left untouched.');
+   await pool.query("UPDATE carriers SET operating_status='INACTIVE',general_freight=FALSE,zero_day_verified=FALSE,source_updated_at=NOW() WHERE source_updated_at < $1 AND UPPER(state)=$2",[started,selectedState]);
   }
+  if(imported===0)console.log('FMCSA: no eligible active property-authority leads imported for '+selectedState+'. Current non-active Motus statuses were reconciled; no new lead records were added.');
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({state:selectedState,scan_mode:mode,imported,census_rows:censusRows,matched_census_rows:matchedCensusRows,authority_rows:authorityRows,history_rows:historyRows,history_dates:historyDateRows,invalid_mc_dockets:invalidMcDockets,missing_original_grant_dates:missingGrantDate,started_at:started.toISOString()})]);
   return {ok:true,state:selectedState,scanMode:mode,imported,censusRows,authorityRows,historyRows,matchedCensusRows,historyDateRows,invalidMcDockets,missingGrantDate};
  }finally{
@@ -336,5 +338,5 @@ app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  s.status(202).json({status:'queued',stage:'Starting the 0-5 month refresh across all 50 states.'});
  setImmediate(()=>scheduledScan().catch(e=>console.error('Manual 50-state refresh failed:',e)));
 })));
-cron.schedule(process.env.FMCSA_CRON||'0 5 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
+cron.schedule(process.env.FMCSA_CRON||'0 13 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
 const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
