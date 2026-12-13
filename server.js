@@ -4,7 +4,7 @@ const {Pool}=require('pg'), bcrypt=require('bcryptjs'), crypto=require('crypto')
 const app=express(), pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.NODE_ENV==='production'?{rejectUnauthorized:false}:false});
 app.set('trust proxy',1); const sessionSecret=process.env.SESSION_SECRET||crypto.randomBytes(48).toString('hex'); if(!process.env.SESSION_SECRET)console.warn('SESSION_SECRET is not configured; sessions will reset on restart. Set a stable secret in Railway.'); app.use(helmet({contentSecurityPolicy:false})); app.use(express.json({limit:'16mb'})); app.use(session({store:new PgSession({pool,createTableIfMissing:true}),secret:sessionSecret,resave:false,saveUninitialized:false,cookie:{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',maxAge:43200000}})); app.get('/',(req,res)=>res.sendFile(__dirname+'/index.html')); 
 async function init(){await pool.query(`CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT,role TEXT NOT NULL CHECK(role IN('admin','member')),active BOOLEAN NOT NULL DEFAULT TRUE,access_expires_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),last_login_at TIMESTAMPTZ,expiry_count INT DEFAULT 0); CREATE TABLE IF NOT EXISTS access_keys(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,key_hash TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS carriers(id BIGSERIAL PRIMARY KEY,mc_number TEXT UNIQUE,dot_number TEXT,legal_name TEXT,operating_status TEXT,state TEXT,city TEXT,phone TEXT,email TEXT,equipment TEXT,authority_start_date DATE,source_updated_at TIMESTAMPTZ,company_officer_1 TEXT,company_officer_2 TEXT,total_drivers INTEGER,truck_units INTEGER,general_freight BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE IF NOT EXISTS activity_logs(id BIGSERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE SET NULL,email TEXT,action TEXT,details JSONB DEFAULT '{}'::jsonb,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS fmcsa_sync_jobs(id INT PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,stage TEXT,started_at TIMESTAMPTZ,finished_at TIMESTAMPTZ,result JSONB,error TEXT); CREATE TABLE IF NOT EXISTS carrier_lead_status(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,status TEXT NOT NULL DEFAULT 'called' CHECK(status IN('called','not_interested')),called_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),UNIQUE(carrier_id,user_id)); CREATE INDEX IF NOT EXISTS carrier_lead_status_user_idx ON carrier_lead_status(user_id,status);`);
-await pool.query(`ALTER TABLE carriers ADD COLUMN IF NOT EXISTS company_officer_1 TEXT, ADD COLUMN IF NOT EXISTS company_officer_2 TEXT, ADD COLUMN IF NOT EXISTS total_drivers INTEGER, ADD COLUMN IF NOT EXISTS truck_units INTEGER, ADD COLUMN IF NOT EXISTS general_freight BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ`); await pool.query(`UPDATE carriers SET created_at='-infinity'::timestamptz WHERE created_at IS NULL`); await pool.query(`ALTER TABLE carriers ALTER COLUMN created_at SET DEFAULT NOW(), ALTER COLUMN created_at SET NOT NULL`); const email=(process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com').toLowerCase(), pw=process.env.ADMIN_PASSWORD; const r=await pool.query('SELECT id FROM users WHERE email=$1',[email]); if(!r.rowCount&&pw) await pool.query("INSERT INTO users(email,password_hash,role) VALUES($1,$2,'admin')",[email,await bcrypt.hash(pw,12)]); else if(!r.rowCount) console.warn('Set ADMIN_PASSWORD to bootstrap the admin account.'); const recoveryClient=await pool.connect(); try{const guard=await recoveryClient.query("SELECT pg_try_advisory_lock(74025126) AS locked"); if(guard.rows[0].locked){await recoveryClient.query("UPDATE fmcsa_sync_jobs SET status='stopped',stage='Previous FMCSA scan was interrupted by a server restart.',finished_at=NOW() WHERE id=1 AND status IN ('running','stopping')"); await recoveryClient.query("SELECT pg_advisory_unlock(74025126)");}}finally{recoveryClient.release();}}
+await pool.query(`ALTER TABLE carriers ADD COLUMN IF NOT EXISTS company_officer_1 TEXT, ADD COLUMN IF NOT EXISTS company_officer_2 TEXT, ADD COLUMN IF NOT EXISTS total_drivers INTEGER, ADD COLUMN IF NOT EXISTS truck_units INTEGER, ADD COLUMN IF NOT EXISTS general_freight BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS zero_day_verified BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ`); await pool.query(`UPDATE carriers SET created_at='-infinity'::timestamptz WHERE created_at IS NULL`); await pool.query(`ALTER TABLE carriers ALTER COLUMN created_at SET DEFAULT NOW(), ALTER COLUMN created_at SET NOT NULL`); const email=(process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com').toLowerCase(), pw=process.env.ADMIN_PASSWORD; const r=await pool.query('SELECT id FROM users WHERE email=$1',[email]); if(!r.rowCount&&pw) await pool.query("INSERT INTO users(email,password_hash,role) VALUES($1,$2,'admin')",[email,await bcrypt.hash(pw,12)]); else if(!r.rowCount) console.warn('Set ADMIN_PASSWORD to bootstrap the admin account.'); const recoveryClient=await pool.connect(); try{const guard=await recoveryClient.query("SELECT pg_try_advisory_lock(74025126) AS locked"); if(guard.rows[0].locked){await recoveryClient.query("UPDATE fmcsa_sync_jobs SET status='stopped',stage='Previous FMCSA scan was interrupted by a server restart.',finished_at=NOW() WHERE id=1 AND status IN ('running','stopping')"); await recoveryClient.query("SELECT pg_advisory_unlock(74025126)");}}finally{recoveryClient.release();}}
 const auth=(q,s,n)=>{if(!q.session.user)return s.status(401).json({error:'Please log in.'});pool.query('SELECT id,email,role,active,access_expires_at,last_login_at,expiry_count FROM users WHERE id=$1',[q.session.user.id]).then(async r=>{const u=r.rows[0];if(!u||!u.active){return q.session.destroy(()=>s.status(401).json({error:'Account is disabled or no longer exists.'}));}if(u.role==='member'&&(!u.access_expires_at||new Date(u.access_expires_at)<=new Date())){await pool.query('UPDATE users SET expiry_count=expiry_count+1 WHERE id=$1',[u.id]);return q.session.destroy(()=>s.status(403).json({error:'30-day access expired. Contact admin. Saved work remains محفوظ.'}));}q.session.user=safe(u);try{await n();}catch(e){console.error('Authenticated route failed:',e);if(!s.headersSent)s.status(500).json({error:'Server error.'});}}).catch(e=>{console.error('Session validation failed:',e);if(!s.headersSent)s.status(503).json({error:'Account validation temporarily unavailable.'});});}; const admin=(q,s,n)=>q.session.user?.role==='admin'?n():s.status(403).json({error:'Admin access required.'});
 async function log(q,action,details={}){await pool.query('INSERT INTO activity_logs(user_id,email,action,details) VALUES($1,$2,$3,$4)',[q.session.user?.id||null,q.session.user?.email||null,action,JSON.stringify(details)]);} const safe=u=>({id:u.id,email:u.email,role:u.role,active:u.active,access_expires_at:u.access_expires_at,last_login_at:u.last_login_at,expiry_count:u.expiry_count});
 app.get('/api/health',async(q,s)=>{try{await pool.query('SELECT 1');s.json({ok:true,database:'connected'});}catch(e){console.error('Health check database failure:',e.message);s.status(503).json({ok:false,database:'unavailable'});}});
@@ -23,14 +23,14 @@ app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{
  const userParam='$1';
  const leadMode=q.query.lead_status||'new';
  if(leadMode==='new')w.push('ls.id IS NULL');else if(leadMode==='called')w.push("ls.status='called'");
- if(q.query.new_today==='1')w.push('c.authority_start_date = CURRENT_DATE');
+ if(q.query.new_today==='1'){w.push("c.authority_start_date = (NOW() AT TIME ZONE 'America/New_York')::date");w.push('c.zero_day_verified=TRUE');}
  const add=(v,sql)=>{const n=a.length+1;a.push(v);w.push(sql.replace('?', '$'+n));};
  if(q.query.q){a.push('%'+q.query.q+'%');const n=a.length;w.push('(c.legal_name ILIKE $'+n+' OR c.mc_number ILIKE $'+n+' OR c.dot_number ILIKE $'+n+' OR c.phone ILIKE $'+n+')');}
  if(q.query.state)add(q.query.state.toUpperCase(),'UPPER(c.state)=?');
  if(q.query.equipment){const types=String(q.query.equipment).split(',').map(x=>x.trim()).filter(Boolean);if(types.length){a.push(types.map(x=>'%'+x+'%'));w.push('EXISTS (SELECT 1 FROM unnest($'+a.length+'::text[]) AS t(pattern) WHERE c.equipment ILIKE t.pattern)');}}
  if(q.query.date_from)add(q.query.date_from,'c.authority_start_date >= ?::date');
  if(q.query.date_to)add(q.query.date_to,'c.authority_start_date <= ?::date');
- if(q.query.age_days==='today')w.push('c.authority_start_date = CURRENT_DATE');else if(q.query.age_days==='last-2-days')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '1 day')::date AND c.authority_start_date <= CURRENT_DATE");else if(q.query.age_days==='last-5-months')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '5 months')::date AND c.authority_start_date <= CURRENT_DATE");
+ if(q.query.age_days==='today'){w.push("c.authority_start_date = (NOW() AT TIME ZONE 'America/New_York')::date");w.push("upper(c.operating_status) = 'ACTIVE'");w.push('c.zero_day_verified=TRUE');}else if(q.query.age_days==='last-2-days')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '1 day')::date AND c.authority_start_date <= CURRENT_DATE");else if(q.query.age_days==='last-5-months')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '5 months')::date AND c.authority_start_date <= CURRENT_DATE");
  else if(q.query.age_days&&/^\d+-\d+$/.test(q.query.age_days)){const [min,max]=q.query.age_days.split('-').map(Number);a.push(max);w.push('c.authority_start_date >= CURRENT_DATE - ($'+a.length+' * INTERVAL \'1 day\')');a.push(min);w.push('c.authority_start_date <= CURRENT_DATE - ($'+a.length+' * INTERVAL \'1 day\')');}
  const totalResult=await pool.query("SELECT COUNT(*)::int AS total FROM carriers c LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id="+userParam+" WHERE "+w.join(' AND '),a);
  const limit=Math.min(500,Math.max(1,Number.parseInt(q.query.limit,10)||500)),offset=Math.max(0,Number.parseInt(q.query.offset,10)||0),pageArgs=a.concat([limit,offset]);
@@ -105,7 +105,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
  if(!lock.rows[0].locked){lockClient.release();return {skipped:true,reason:'A sync is already running.'};}
  const started=new Date(),scanController=new AbortController();
  activeFmcsaAbortController=scanController;
- let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0,missingGrantDate=0;
+ let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0,missingGrantDate=0;const todayVerifiedMcNumbers=new Set();
  try{
   const censusByDot=new Map();
   const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND upper(phy_state) = '"+selectedState+"'";
@@ -122,6 +122,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     }
    },async(total)=>{const stage='Step 1/3: '+selectedState+' Census rows checked: '+total+'; eligible DOTs: '+censusByDot.size;console.log('FMCSA progress:',stage);await updateFmcsaSyncJob('running',stage,null,null);});
   if(!censusByDot.size){
+   if(mode==='today'){const scanDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());await pool.query("UPDATE carriers SET zero_day_verified=FALSE WHERE UPPER(state)=$1 AND authority_start_date=$2::date",[selectedState,scanDate]);}
    console.log('FMCSA: no eligible Census rows for '+selectedState+'; existing records left untouched.');
    return {ok:true,state:selectedState,imported:0,censusRows,matchedCensusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note:'No eligible Census rows were returned; existing records were left untouched.'};
   }
@@ -145,7 +146,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const stage='Step 2/3: Authority batches '+(i+1)+'/'+dotChunks.length+'; active property authority rows: '+authorityRows;
    await updateFmcsaSyncJob('running',stage,null,null);
   }
-  if(!authorityRows||!authByDot.size)throw Error('No active MC Property Authority records matched the selected state Census data. Existing records were left untouched.');
+  if((!authorityRows||!authByDot.size)&&mode!=='today')throw Error('No active MC Property Authority records matched the selected state Census data. Existing records were left untouched.');
   const docketSet=new Set();
   for(const arr of authByDot.values())for(const a of arr)docketSet.add(a.docket);
   const docketChunks=chunks(Array.from(docketSet),250),startByDocket=new Map();
@@ -165,7 +166,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const stage='Step 3/3: Grant-date batches '+(i+1)+'/'+docketChunks.length+'; grant dates matched: '+startByDocket.size;
    await updateFmcsaSyncJob('running',stage,null,null);
   }
-  if(!historyRows||!historyDateRows)throw Error('No valid original Granted authority-history dates matched the selected state. Existing records were left untouched.');
+  if((!historyRows||!historyDateRows)&&mode!=='today')throw Error('No valid original Granted authority-history dates matched the selected state. Existing records were left untouched.');
   const batch=[],seenMcNumbers=new Set();
   const flush=async()=>{
    if(!batch.length)return;
@@ -182,17 +183,24 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
     const originalGrantDate=startByDocket.get(a.docket);
     if(!originalGrantDate){missingGrantDate++;continue;}
     const grantDay=String(originalGrantDate).slice(0,10);
-    const todayUtc=new Date().toISOString().slice(0,10);
+    const todayUs=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),todayUtc=new Date().toISOString().slice(0,10);
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
-    if(mode==='today'&&grantDay!==todayUtc)continue;
+    if(mode==='today'&&grantDay!==todayUs)continue;
     if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
+    if(mode==='today')todayVerifiedMcNumbers.add(a.mc);
     batch.push([a.mc,dot,x.legal_name||null,a.status||'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,(x.truck_units!==undefined&&x.truck_units!==null&&String(x.truck_units).trim()!==''?Number(x.truck_units):null),true]);
     if(batch.length>=500)await flush();
    }
   }
   await flush();
   await assertFmcsaNotStopping();
+  if(mode==='today'){
+   const scanDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+   await pool.query("UPDATE carriers SET zero_day_verified=FALSE WHERE UPPER(state)=$1 AND authority_start_date=$2::date",[selectedState,scanDate]);
+   const verified=Array.from(todayVerifiedMcNumbers);
+   if(verified.length)await pool.query("UPDATE carriers SET zero_day_verified=TRUE WHERE UPPER(state)=$1 AND authority_start_date=$2::date AND mc_number=ANY($3::text[])",[selectedState,scanDate,verified]);
+  }
   if(imported>0&&mode==='last-5-months'){
    await updateFmcsaSyncJob('running','Finalizing '+selectedState+' records only...',null,null);
    await assertFmcsaNotStopping();
