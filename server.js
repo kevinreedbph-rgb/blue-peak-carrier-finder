@@ -27,7 +27,7 @@ app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{
  const add=(v,sql)=>{const n=a.length+1;a.push(v);w.push(sql.replace('?', '$'+n));};
  if(q.query.q){a.push('%'+q.query.q+'%');const n=a.length;w.push('(c.legal_name ILIKE $'+n+' OR c.mc_number ILIKE $'+n+' OR c.dot_number ILIKE $'+n+' OR c.phone ILIKE $'+n+')');}
  if(q.query.state)add(q.query.state.toUpperCase(),'UPPER(c.state)=?');
- if(q.query.equipment){const types=String(q.query.equipment).split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);if(types.length){a.push(types);w.push("EXISTS (SELECT 1 FROM regexp_split_to_table(COALESCE(c.equipment,''),',') AS e(value) WHERE lower(trim(e.value))=ANY($"+a.length+"::text[]))");}}
+ if(q.query.equipment){const types=String(q.query.equipment).split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);if(types.length){a.push(types);w.push("EXISTS (SELECT 1 FROM regexp_split_to_table(COALESCE(c.equipment,''),',') AS e(value) WHERE lower(trim(e.value))=ANY($"+a.length+"::text[]) AND c.equipment_verified_at IS NOT NULL)");}}
  if(q.query.date_from)add(q.query.date_from,'c.authority_start_date >= ?::date');
  if(q.query.date_to)add(q.query.date_to,'c.authority_start_date <= ?::date');
  if(q.query.age_days==='today'){w.push("c.authority_start_date = (NOW() AT TIME ZONE 'America/New_York')::date");w.push("upper(c.operating_status) = 'ACTIVE'");w.push('c.zero_day_verified=TRUE');}else if(q.query.age_days==='last-2-days')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '1 day')::date AND c.authority_start_date <= CURRENT_DATE");else if(q.query.age_days==='last-5-months')w.push("c.authority_start_date >= (CURRENT_DATE - INTERVAL '5 months')::date AND c.authority_start_date <= CURRENT_DATE");
