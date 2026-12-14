@@ -62,3 +62,7 @@ If `FMCSA_SCHEDULED_STATE` is absent or invalid, the scheduled task safely skips
 ## Development checks
 
 GitHub Actions runs `node --check server.js` and extracts/checks the inline dashboard JavaScript on pushes and pull requests to `main`.
+
+## Backup snapshots and restore policy
+
+`GET /api/admin/database-backup` (admin only) downloads a read-only JSON snapshot. It contains password hashes and business data: never commit it, log it or store it publicly. `backup-validator.js` performs a read-only dry-run compatibility check (format, version, row counts, columns versus the live schema). No restore endpoint exists; restoring over production requires explicit owner approval and a transactional, idempotent importer that is not yet written.

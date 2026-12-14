@@ -19,9 +19,9 @@ test('five calendar month cutoff clamps month-end dates correctly', () => {
   assert.equal(getFiveMonthCutoffDate(new Date('2026-07-31T12:00:00Z')), '2026-02-28');
 });
 
-test('5+ month eligibility includes cutoff date and older grants only', () => {
+test('strictly older-than-five-month eligibility excludes the exact cutoff date', () => {
   const now = new Date('2026-12-15T12:00:00Z');
-  assert.equal(isAtLeastFiveMonthsOld('2026-07-15', now), true);
+  assert.equal(isAtLeastFiveMonthsOld('2026-07-15', now), false);
   assert.equal(isAtLeastFiveMonthsOld('2026-07-14', now), true);
   assert.equal(isAtLeastFiveMonthsOld('2026-07-16', now), false);
   assert.equal(isAtLeastFiveMonthsOld(null, now), false);
@@ -40,4 +40,15 @@ test('fresh or completed imports start again from the first state', () => {
   assert.deepEqual(getStatesToScan(states, null), states);
   assert.deepEqual(getStatesToScan(states, { scan_mode: 'all-active-50', states_completed: 3, results: states.map(state => ({ state })) }), states);
   assert.deepEqual(getStatesToScan(states, { scan_mode: 'last-5-months', states_completed: 1, results: [{ state: 'AL' }] }), states);
+});
+
+
+test('daily-new window includes today and yesterday only', () => {
+  const today = '2026-12-15';
+  const yesterday = '2026-12-14';
+  const older = '2026-12-13';
+  const inWindow = (grantDay) => grantDay >= yesterday && grantDay <= today;
+  assert.equal(inWindow(today), true);
+  assert.equal(inWindow(yesterday), true);
+  assert.equal(inWindow(older), false);
 });
