@@ -427,7 +427,8 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
     const grantDay=String(originalGrantDate).slice(0,10);
     if(mode==='all-active'&&!isAtLeastFiveMonthsOld(grantDay))continue;
     const todayUs=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),todayUtc=new Date().toISOString().slice(0,10);
-    if(mode==='today'&&(!grantDay||grantDay!==todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED'))continue;\n    if(mode==='daily-new'){const yesterdayUs=new Date(Date.parse(todayUs+'T00:00:00Z')-86400000).toISOString().slice(0,10);if(!grantDay||grantDay<yesterdayUs||grantDay>todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED')continue;}
+    if(mode==='today'&&(!grantDay||grantDay!==todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED'))continue;
+    if(mode==='daily-new'){const yesterdayUs=new Date(Date.parse(todayUs+'T00:00:00Z')-86400000).toISOString().slice(0,10);if(!grantDay||grantDay<yesterdayUs||grantDay>todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED')continue;}
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
     if(mode==='last-5-months'&&(!grantDay||grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     seenMcNumbers.add(a.mc);
