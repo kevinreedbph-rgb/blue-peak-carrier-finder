@@ -66,7 +66,7 @@ async function fmcsaFetch(url){
  const requestController=new AbortController(),timeout=setTimeout(()=>requestController.abort(),60000),active=activeFmcsaAbortController;
  const stopListener=()=>requestController.abort();
  if(active){if(active.signal.aborted){clearTimeout(timeout);throw fmcsaStoppedError();}active.signal.addEventListener('abort',stopListener,{once:true});}
- try{const headers={'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'};const rawSocrataToken=process.env.SOCRATA_APP_TOKEN;const socrataToken=typeof rawSocrataToken==='string'?rawSocrataToken.trim():'';if(socrataToken&&/^[\\x20-\\x7E]+$/.test(socrataToken)){headers['X-App-Token']=socrataToken;}else if(socrataToken){console.warn('SOCRATA_APP_TOKEN contains unsupported characters; ignoring it. Set a valid ASCII Socrata App Token in Railway.');}const response=await fetch(url,{headers,signal:requestController.signal});fmcsaResponseControls.set(response,{requestController,timeout,active,stopListener});return response;}
+ try{const headers={'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'};const rawSocrataToken=process.env.SOCRATA_APP_TOKEN;const socrataToken=typeof rawSocrataToken==='string'?rawSocrataToken.trim():'';if(socrataToken&&/^[\x20-\x7E]+$/.test(socrataToken)){headers['X-App-Token']=socrataToken;}else if(socrataToken){console.warn('SOCRATA_APP_TOKEN contains unsupported characters; ignoring it. Set a valid ASCII Socrata App Token in Railway.');}const response=await fetch(url,{headers,signal:requestController.signal});fmcsaResponseControls.set(response,{requestController,timeout,active,stopListener});return response;}
  catch(e){clearTimeout(timeout);if(active)active.signal.removeEventListener('abort',stopListener);if(active?.signal.aborted)throw fmcsaStoppedError();if(requestController.signal.aborted)throw Error('FMCSA request timed out after 60 seconds.');throw e;}
 }
 async function fmcsaReadBody(response,asJson){
@@ -106,7 +106,7 @@ function cacheSocrataPage(key,rows){
  while(socrataPageCache.size>24)socrataPageCache.delete(socrataPageCache.keys().next().value);
 }
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
- let offset=0,limit=500;const hasAppToken=!!String(process.env.SOCRATA_APP_TOKEN||'').trim(),maxAttempts=hasAppToken?7:3;
+ let offset=0,limit=500;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?7:3;
  for(;;){
   await assertFmcsaNotStopping();
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
