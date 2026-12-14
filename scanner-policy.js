@@ -11,7 +11,7 @@ function getFiveMonthCutoffDate(now = new Date()) {
 
 function isAtLeastFiveMonthsOld(grantDate, now = new Date()) {
   if (typeof grantDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(grantDate)) return false;
-  return grantDate <= getFiveMonthCutoffDate(now);
+  return grantDate < getFiveMonthCutoffDate(now);
 }
 
 function getStatesToScan(states, snapshot) {
