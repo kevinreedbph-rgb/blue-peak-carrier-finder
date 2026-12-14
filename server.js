@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express=require('express'), session=require('express-session'), PgSession=require('connect-pg-simple')(session);
 const {Pool}=require('pg'), bcrypt=require('bcryptjs'), crypto=require('crypto'), cron=require('node-cron'), {parse}=require('csv-parse/sync'), helmet=require('helmet');
+const {isPersistentSocrataRateLimit}=require('./scanner-policy');
 const app=express(), pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.NODE_ENV==='production'?{rejectUnauthorized:false}:false});
 app.set('trust proxy',1); const sessionSecret=process.env.SESSION_SECRET||crypto.randomBytes(48).toString('hex'); if(!process.env.SESSION_SECRET)console.warn('SESSION_SECRET is not configured; sessions will reset on restart. Set a stable secret in Railway.'); app.use(helmet({contentSecurityPolicy:false})); app.use(express.json({limit:'16mb'})); app.use(session({store:new PgSession({pool,createTableIfMissing:true}),secret:sessionSecret,resave:false,saveUninitialized:false,cookie:{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',maxAge:43200000}})); app.get('/',(req,res)=>res.sendFile(__dirname+'/index.html')); 
 async function init(){await pool.query(`CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT,role TEXT NOT NULL CHECK(role IN('admin','member')),active BOOLEAN NOT NULL DEFAULT TRUE,access_expires_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),last_login_at TIMESTAMPTZ,expiry_count INT DEFAULT 0); CREATE TABLE IF NOT EXISTS access_keys(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,key_hash TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS carriers(id BIGSERIAL PRIMARY KEY,mc_number TEXT UNIQUE,dot_number TEXT,legal_name TEXT,operating_status TEXT,state TEXT,city TEXT,phone TEXT,email TEXT,equipment TEXT,authority_start_date DATE,source_updated_at TIMESTAMPTZ,company_officer_1 TEXT,company_officer_2 TEXT,total_drivers INTEGER,truck_units INTEGER,general_freight BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE IF NOT EXISTS activity_logs(id BIGSERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE SET NULL,email TEXT,action TEXT,details JSONB DEFAULT '{}'::jsonb,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS fmcsa_sync_jobs(id INT PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,stage TEXT,started_at TIMESTAMPTZ,finished_at TIMESTAMPTZ,result JSONB,error TEXT); CREATE TABLE IF NOT EXISTS fmcsa_socrata_page_cache(cache_key TEXT PRIMARY KEY,dataset TEXT NOT NULL,rows JSONB NOT NULL,saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()); CREATE INDEX IF NOT EXISTS fmcsa_socrata_page_cache_saved_idx ON fmcsa_socrata_page_cache(saved_at); CREATE TABLE IF NOT EXISTS carrier_lead_status(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,status TEXT NOT NULL DEFAULT 'called' CHECK(status IN('called','not_interested')),called_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),UNIQUE(carrier_id,user_id)); CREATE INDEX IF NOT EXISTS carrier_lead_status_user_idx ON carrier_lead_status(user_id,status); CREATE TABLE IF NOT EXISTS carrier_documents(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,document_type TEXT NOT NULL CHECK(document_type IN('COI','W-9','MC Authority Letter','NOA','Voided Check','Other')),file_name TEXT NOT NULL,mime_type TEXT NOT NULL,file_data BYTEA NOT NULL,uploaded_by TEXT NOT NULL,uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()); CREATE INDEX IF NOT EXISTS carrier_documents_carrier_idx ON carrier_documents(carrier_id,uploaded_at DESC);`);
@@ -220,6 +221,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     const status=response.status,retryHeader=response.headers.get('Retry-After');
     const detail=await fmcsaReadBody(response,false).catch(()=> '');
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+status+(detail?' — '+detail.slice(0,350):''));
+    if(status===429)lastError.code='FMCSA_RATE_LIMITED';
     if(![429,500,502,503,504].includes(status))throw lastError;
     let waitMs=status===429?Math.min(900000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
     if(status===429){socrataAdaptiveGapMs=Math.min(30000,Math.max(10000,socrataAdaptiveGapMs+5000));socrataSuccessStreak=0;}
@@ -685,6 +687,7 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
 })));
 async function runFullActiveDatabaseRefresh(){
  const states=Array.from(US_STATE_CODES),results=[],failures=[];
+ let stoppedForRateLimit=false;
  try{
   for(let i=0;i<states.length;i++){
    const state=states[i],current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
@@ -699,17 +702,27 @@ async function runFullActiveDatabaseRefresh(){
     if(e.code==='FMCSA_SCAN_STOPPED')break;
     failures.push({state,error:e.message});
     console.error('Full active MC database import failed for '+state+':',e);
+    // A persistent Socrata 429 is a shared dataset-level limit, not a state-specific
+    // failure. Do not immediately hammer the same datasets for the remaining states.
+    if(isPersistentSocrataRateLimit(e)){
+     stoppedForRateLimit=true;
+     console.warn('Full active MC database import paused after a persistent Socrata HTTP 429 in '+state+'. Previously verified records remain saved; retry after the source limit clears.');
+     break;
+    }
    }
    const imported=results.reduce((n,x)=>n+x.imported,0);
    await updateFmcsaSyncJob('running','Full all-age database import · '+(i+1)+'/50 states processed · '+imported+' verified MCs saved · '+failures.length+' state errors. Last state: '+state+'.',{scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:imported,current_state:state,results,failures},null);
   }
   const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
   const totalImported=results.reduce((n,x)=>n+x.imported,0);
-  const summary={scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:totalImported,results,failures};
+  const summary={scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:totalImported,stopped_for_rate_limit:stoppedForRateLimit,results,failures};
   if(['stopping','stopped'].includes(current.rows[0]?.status)){
    await updateFmcsaSyncJob('stopped','Full all-age Active MC database import stopped. '+totalImported+' verified records saved; saved records remain in Carrier Search.',summary,null);
   }else if(failures.length){
-   await updateFmcsaSyncJob('failed','Full all-age Active MC import partially completed: '+results.length+'/50 states, '+totalImported+' records saved. Check state errors and retry.',summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
+   const stage=stoppedForRateLimit
+    ?'Full all-age Active MC import paused by FMCSA rate limiting after '+results.length+'/50 states; '+totalImported+' verified records remain saved. Retry after the source limit clears.'
+    :'Full all-age Active MC import partially completed: '+results.length+'/50 states, '+totalImported+' records saved. Check state errors and retry.';
+   await updateFmcsaSyncJob('failed',stage,summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
   }else{
    await updateFmcsaSyncJob('completed','Full all-age Active MC database import completed across all 50 states. '+totalImported+' verified records saved to shared Carrier Search.',summary,null);
   }
