@@ -1,7 +1,21 @@
 'use strict';
 
+function getFiveMonthCutoffDate(now = new Date()) {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth() - 5;
+  const targetYear = year + Math.floor(month / 12);
+  const targetMonth = (month % 12 + 12) % 12;
+  const day = Math.min(now.getUTCDate(), new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate());
+  return new Date(Date.UTC(targetYear, targetMonth, day)).toISOString().slice(0, 10);
+}
+
+function isAtLeastFiveMonthsOld(grantDate, now = new Date()) {
+  if (typeof grantDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(grantDate)) return false;
+  return grantDate <= getFiveMonthCutoffDate(now);
+}
+
 function isPersistentSocrataRateLimit(error) {
   return Boolean(error && error.code === 'FMCSA_RATE_LIMITED');
 }
 
-module.exports = { isPersistentSocrataRateLimit };
+module.exports = { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld };
