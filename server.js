@@ -487,6 +487,7 @@ app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>
    COUNT(*) FILTER (WHERE UPPER(COALESCE(operating_status,''))='ACTIVE')::int AS active_all,
    COUNT(*) FILTER (WHERE UPPER(COALESCE(operating_status,''))='ACTIVE' AND general_freight=TRUE)::int AS active_general_freight,
    COUNT(*) FILTER (WHERE authority_start_date >= CURRENT_DATE - INTERVAL '5 months' AND authority_start_date <= CURRENT_DATE)::int AS recent_five_months,
+   COUNT(*) FILTER (WHERE UPPER(COALESCE(operating_status,''))='ACTIVE' AND general_freight=TRUE AND authority_start_date IS NOT NULL AND authority_start_date <= CURRENT_DATE - INTERVAL '5 months')::int AS five_plus_months,
    COUNT(*) FILTER (WHERE phone IS NOT NULL AND BTRIM(phone)<>'')::int AS with_phone,
    COUNT(*) FILTER (WHERE email IS NOT NULL AND BTRIM(email)<>'')::int AS with_email,
    COUNT(*) FILTER (WHERE equipment IS NOT NULL AND BTRIM(equipment)<>'')::int AS with_equipment,
@@ -496,12 +497,13 @@ app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>
  SELECT l.state,COALESCE(c.active_all,0) AS active_all,
   COALESCE(c.active_general_freight,0) AS active_general_freight,
   COALESCE(c.recent_five_months,0) AS recent_five_months,
+  COALESCE(c.five_plus_months,0) AS five_plus_months,
   COALESCE(c.with_phone,0) AS with_phone,COALESCE(c.with_email,0) AS with_email,
   COALESCE(c.with_equipment,0) AS with_equipment,
   COALESCE(c.missing_authority_date,0) AS missing_authority_date
  FROM state_list l LEFT JOIN coverage c USING(state) ORDER BY l.state
  `,[states]);
- const totals=r.rows.reduce((a,x)=>{for(const k of ['active_all','active_general_freight','recent_five_months','with_phone','with_email','with_equipment','missing_authority_date'])a[k]+=Number(x[k]||0);return a;},{active_all:0,active_general_freight:0,recent_five_months:0,with_phone:0,with_email:0,with_equipment:0,missing_authority_date:0});
+ const totals=r.rows.reduce((a,x)=>{for(const k of ['active_all','active_general_freight','recent_five_months','five_plus_months','with_phone','with_email','with_equipment','missing_authority_date'])a[k]+=Number(x[k]||0);return a;},{active_all:0,active_general_freight:0,recent_five_months:0,five_plus_months:0,with_phone:0,with_email:0,with_equipment:0,missing_authority_date:0});
  const job=await pool.query("SELECT status,stage,started_at,finished_at,result,error FROM fmcsa_sync_jobs WHERE id=1");
  s.json({generated_at:new Date().toISOString(),totals,states:r.rows,scan:job.rows[0]||{status:'idle',stage:'No scan has been started.'}});
 })));
