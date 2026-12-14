@@ -83,6 +83,28 @@ async function assertFmcsaNotStopping(){
 function normalizeDotNumber(value){const digits=String(value??'').replace(/\D/g,'');return digits||null;}
 function normalizeMcDocket(value){const m=String(value??'').trim().toUpperCase().match(/MC[\s-]*0*(\d+)/);return m?'MC'+m[1]:null;}
 function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{8}$/.test(v))return v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);if(/^\d{4}-\d{2}-\d{2}/.test(v))return v.slice(0,10);const d=new Date(v);return Number.isNaN(d.getTime())?null:d.toISOString().slice(0,10);}
+// Keep a small, short-lived page cache so restarting the same scan does not
+// immediately re-download pages that were already fetched successfully.
+const socrataPageCache=new Map();
+let socrataNextRequestAt=0;
+let socrataRequestQueue=Promise.resolve();
+async function waitForSocrataSlot(){
+ let release;
+ const previous=socrataRequestQueue;
+ socrataRequestQueue=new Promise(resolve=>{release=resolve;});
+ await previous;
+ try{
+  const wait=Math.max(0,socrataNextRequestAt-Date.now());
+  if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
+  socrataNextRequestAt=Date.now()+2000;
+ }finally{release();}
+}
+function cacheSocrataPage(key,rows){
+ const now=Date.now();
+ for(const [k,v] of socrataPageCache){if(now-v.savedAt>10*60*1000)socrataPageCache.delete(k);}
+ socrataPageCache.set(key,{rows,savedAt:now});
+ while(socrataPageCache.size>24)socrataPageCache.delete(socrataPageCache.keys().next().value);
+}
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
  let offset=0,limit=500;const hasAppToken=!!String(process.env.SOCRATA_APP_TOKEN||'').trim(),maxAttempts=hasAppToken?7:3;
  for(;;){
@@ -93,34 +115,38 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
   if(select)u.searchParams.set('$select',select);
   if(order)u.searchParams.set('$order',order);
   if(group)u.searchParams.set('$group',group);
-  let rows=null,lastError=null,completed=false;
-  for(let attempt=0;attempt<maxAttempts;attempt++){
+  const cacheKey=u.toString(),cached=socrataPageCache.get(cacheKey);
+  let rows=cached&&Date.now()-cached.savedAt<10*60*1000?cached.rows:null,lastError=null,completed=!!rows;
+  if(completed)console.log('FMCSA: using cached Socrata page for '+dataset+' at offset '+offset+'.');
+  for(let attempt=0;!completed&&attempt<maxAttempts;attempt++){
    await assertFmcsaNotStopping();
    let response=null;
    try{
+    await waitForSocrataSlot();
     response=await fmcsaFetch(u);
     if(response.ok){
      rows=await fmcsaReadBody(response,true);
      if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
+     cacheSocrataPage(cacheKey,rows);
      completed=true;
      break;
     }
-    const status=response.status, retryHeader=response.headers.get('Retry-After');
+    const status=response.status,retryHeader=response.headers.get('Retry-After');
     const detail=await fmcsaReadBody(response,false).catch(()=> '');
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+status+(detail?' — '+detail.slice(0,350):''));
     if(![429,500,502,503,504].includes(status))throw lastError;
-    let waitMs= status===429 ? Math.min(300000,(hasAppToken?30000:30000)*Math.pow(2,attempt)) : Math.min(30000,2000*Math.pow(2,attempt));
-    if(retryHeader){const seconds=Number(retryHeader);const retryDate=Date.parse(retryHeader);if(Number.isFinite(seconds)&&seconds>=0)waitMs=Math.max(waitMs,seconds*1000);else if(Number.isFinite(retryDate))waitMs=Math.max(waitMs,retryDate-Date.now());}
+    let waitMs=status===429?Math.min(300000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
+    if(retryHeader){const seconds=Number(retryHeader),retryDate=Date.parse(retryHeader);if(Number.isFinite(seconds)&&seconds>=0)waitMs=Math.max(waitMs,seconds*1000);else if(Number.isFinite(retryDate))waitMs=Math.max(waitMs,retryDate-Date.now());}
     waitMs=Math.max(1000,Math.min(300000,waitMs));
-    const retryLimitText=hasAppToken?'7':'3';const tokenHint=hasAppToken?'':' No Socrata App Token is configured; add SOCRATA_APP_TOKEN in Railway Variables to raise the API limit.';
+    const retryLimitText=String(maxAttempts),tokenHint=hasAppToken?'':' No Socrata App Token is configured; the scanner is using the shared unauthenticated request pool.';
     await updateFmcsaSyncJob('running','FMCSA rate limit reached for dataset '+dataset+'. Waiting '+Math.ceil(waitMs/1000)+' seconds before retry '+(attempt+1)+' of '+retryLimitText+'.'+tokenHint,null,null);
-    console.warn('FMCSA HTTP '+status+' for '+dataset+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/7).');
+    console.warn('FMCSA HTTP '+status+' for '+dataset+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/'+maxAttempts+').');
     await new Promise(resolve=>setTimeout(resolve,waitMs));
    }catch(e){
     if(e.code==='FMCSA_SCAN_STOPPED')throw e;
     if(lastError===e)throw e;
     lastError=e;
-    if(attempt===maxAttempts-1)throw Error(lastError.message+(hasAppToken?'':' Add SOCRATA_APP_TOKEN in Railway Variables, then run the scanner again.'));
+    if(attempt===maxAttempts-1)throw Error(lastError.message+(hasAppToken?'':' Add SOCRATA_APP_TOKEN in Railway Variables to obtain a dedicated application request pool.'));
     const waitMs=Math.min(30000,2000*Math.pow(2,attempt));
     await updateFmcsaSyncJob('running','FMCSA request issue for '+dataset+'. Retrying in '+Math.ceil(waitMs/1000)+' seconds…',null,null);
     await new Promise(resolve=>setTimeout(resolve,waitMs));
@@ -132,8 +158,6 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
   offset+=rows.length;
   if(onProgress)await onProgress(offset,rows.length);
   if(rows.length<limit)break;
-  // Space paginated requests so the public Socrata API is not hit in a burst.
-  await new Promise(resolve=>setTimeout(resolve,1200));
  }
 }
 async function runFmcsaSync(stateCode,scanMode='last-5-months'){
