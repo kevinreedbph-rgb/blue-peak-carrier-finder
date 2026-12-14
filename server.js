@@ -66,7 +66,7 @@ async function fmcsaFetch(url){
  const requestController=new AbortController(),timeout=setTimeout(()=>requestController.abort(),60000),active=activeFmcsaAbortController;
  const stopListener=()=>requestController.abort();
  if(active){if(active.signal.aborted){clearTimeout(timeout);throw fmcsaStoppedError();}active.signal.addEventListener('abort',stopListener,{once:true});}
- try{const response=await fetch(url,{headers:{'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'},signal:requestController.signal});fmcsaResponseControls.set(response,{requestController,timeout,active,stopListener});return response;}
+ try{const headers={'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'};if(process.env.SOCRATA_APP_TOKEN)headers['X-App-Token']=process.env.SOCRATA_APP_TOKEN.trim();const response=await fetch(url,{headers,signal:requestController.signal});fmcsaResponseControls.set(response,{requestController,timeout,active,stopListener});return response;}
  catch(e){clearTimeout(timeout);if(active)active.signal.removeEventListener('abort',stopListener);if(active?.signal.aborted)throw fmcsaStoppedError();if(requestController.signal.aborted)throw Error('FMCSA request timed out after 60 seconds.');throw e;}
 }
 async function fmcsaReadBody(response,asJson){
@@ -84,7 +84,7 @@ function normalizeDotNumber(value){const digits=String(value??'').replace(/\D/g,
 function normalizeMcDocket(value){const m=String(value??'').trim().toUpperCase().match(/MC[\s-]*0*(\d+)/);return m?'MC'+m[1]:null;}
 function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{8}$/.test(v))return v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);if(/^\d{4}-\d{2}-\d{2}/.test(v))return v.slice(0,10);const d=new Date(v);return Number.isNaN(d.getTime())?null:d.toISOString().slice(0,10);}
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
- let offset=0,limit=500;
+ let offset=0,limit=500;const hasAppToken=!!String(process.env.SOCRATA_APP_TOKEN||'').trim(),maxAttempts=hasAppToken?7:3;
  for(;;){
   await assertFmcsaNotStopping();
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
@@ -94,7 +94,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
   if(order)u.searchParams.set('$order',order);
   if(group)u.searchParams.set('$group',group);
   let rows=null,lastError=null,completed=false;
-  for(let attempt=0;attempt<7;attempt++){
+  for(let attempt=0;attempt<maxAttempts;attempt++){
    await assertFmcsaNotStopping();
    let response=null;
    try{
@@ -109,23 +109,24 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     const detail=await fmcsaReadBody(response,false).catch(()=> '');
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+status+(detail?' — '+detail.slice(0,350):''));
     if(![429,500,502,503,504].includes(status))throw lastError;
-    let waitMs= status===429 ? Math.min(60000,5000*Math.pow(2,attempt)) : Math.min(30000,2000*Math.pow(2,attempt));
+    let waitMs= status===429 ? Math.min(300000,(hasAppToken?30000:30000)*Math.pow(2,attempt)) : Math.min(30000,2000*Math.pow(2,attempt));
     if(retryHeader){const seconds=Number(retryHeader);const retryDate=Date.parse(retryHeader);if(Number.isFinite(seconds)&&seconds>=0)waitMs=Math.max(waitMs,seconds*1000);else if(Number.isFinite(retryDate))waitMs=Math.max(waitMs,retryDate-Date.now());}
-    waitMs=Math.max(1000,Math.min(120000,waitMs));
-    await updateFmcsaSyncJob('running','FMCSA rate limit reached for dataset '+dataset+'. Waiting '+Math.ceil(waitMs/1000)+' seconds before retry '+(attempt+1)+' of 7…',null,null);
+    waitMs=Math.max(1000,Math.min(300000,waitMs));
+    const retryLimitText=hasAppToken?'7':'3';const tokenHint=hasAppToken?'':' No Socrata App Token is configured; add SOCRATA_APP_TOKEN in Railway Variables to raise the API limit.';
+    await updateFmcsaSyncJob('running','FMCSA rate limit reached for dataset '+dataset+'. Waiting '+Math.ceil(waitMs/1000)+' seconds before retry '+(attempt+1)+' of '+retryLimitText+'.'+tokenHint,null,null);
     console.warn('FMCSA HTTP '+status+' for '+dataset+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/7).');
     await new Promise(resolve=>setTimeout(resolve,waitMs));
    }catch(e){
     if(e.code==='FMCSA_SCAN_STOPPED')throw e;
     if(lastError===e)throw e;
     lastError=e;
-    if(attempt===6)throw lastError;
+    if(attempt===maxAttempts-1)throw Error(lastError.message+(hasAppToken?'':' Add SOCRATA_APP_TOKEN in Railway Variables, then run the scanner again.'));
     const waitMs=Math.min(30000,2000*Math.pow(2,attempt));
     await updateFmcsaSyncJob('running','FMCSA request issue for '+dataset+'. Retrying in '+Math.ceil(waitMs/1000)+' seconds…',null,null);
     await new Promise(resolve=>setTimeout(resolve,waitMs));
    }
   }
-  if(!completed)throw lastError||Error('FMCSA request failed for '+dataset+' after retries.');
+  if(!completed)throw lastError||Error('FMCSA request failed for '+dataset+' after '+maxAttempts+' attempts.');
   await assertFmcsaNotStopping();
   if(rows.length)await onRows(rows);
   offset+=rows.length;
