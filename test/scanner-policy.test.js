@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld } = require('../scanner-policy');
+const { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld, getStatesToScan } = require('../scanner-policy');
 
 test('persistent Socrata 429 is classified as a rate limit', () => {
   assert.equal(isPersistentSocrataRateLimit({ code: 'FMCSA_RATE_LIMITED' }), true);
