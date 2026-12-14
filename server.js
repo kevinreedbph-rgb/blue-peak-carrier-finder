@@ -4,7 +4,29 @@ const {Pool}=require('pg'), bcrypt=require('bcryptjs'), crypto=require('crypto')
 const app=express(), pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.NODE_ENV==='production'?{rejectUnauthorized:false}:false});
 app.set('trust proxy',1); const sessionSecret=process.env.SESSION_SECRET||crypto.randomBytes(48).toString('hex'); if(!process.env.SESSION_SECRET)console.warn('SESSION_SECRET is not configured; sessions will reset on restart. Set a stable secret in Railway.'); app.use(helmet({contentSecurityPolicy:false})); app.use(express.json({limit:'16mb'})); app.use(session({store:new PgSession({pool,createTableIfMissing:true}),secret:sessionSecret,resave:false,saveUninitialized:false,cookie:{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',maxAge:43200000}})); app.get('/',(req,res)=>res.sendFile(__dirname+'/index.html')); 
 async function init(){await pool.query(`CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT,role TEXT NOT NULL CHECK(role IN('admin','member')),active BOOLEAN NOT NULL DEFAULT TRUE,access_expires_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),last_login_at TIMESTAMPTZ,expiry_count INT DEFAULT 0); CREATE TABLE IF NOT EXISTS access_keys(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,key_hash TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS carriers(id BIGSERIAL PRIMARY KEY,mc_number TEXT UNIQUE,dot_number TEXT,legal_name TEXT,operating_status TEXT,state TEXT,city TEXT,phone TEXT,email TEXT,equipment TEXT,authority_start_date DATE,source_updated_at TIMESTAMPTZ,company_officer_1 TEXT,company_officer_2 TEXT,total_drivers INTEGER,truck_units INTEGER,general_freight BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE IF NOT EXISTS activity_logs(id BIGSERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE SET NULL,email TEXT,action TEXT,details JSONB DEFAULT '{}'::jsonb,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS fmcsa_sync_jobs(id INT PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,stage TEXT,started_at TIMESTAMPTZ,finished_at TIMESTAMPTZ,result JSONB,error TEXT); CREATE TABLE IF NOT EXISTS fmcsa_socrata_page_cache(cache_key TEXT PRIMARY KEY,dataset TEXT NOT NULL,rows JSONB NOT NULL,saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()); CREATE INDEX IF NOT EXISTS fmcsa_socrata_page_cache_saved_idx ON fmcsa_socrata_page_cache(saved_at); CREATE TABLE IF NOT EXISTS carrier_lead_status(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,status TEXT NOT NULL DEFAULT 'called' CHECK(status IN('called','not_interested')),called_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),UNIQUE(carrier_id,user_id)); CREATE INDEX IF NOT EXISTS carrier_lead_status_user_idx ON carrier_lead_status(user_id,status); CREATE TABLE IF NOT EXISTS carrier_documents(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,document_type TEXT NOT NULL CHECK(document_type IN('COI','W-9','MC Authority Letter','NOA','Voided Check','Other')),file_name TEXT NOT NULL,mime_type TEXT NOT NULL,file_data BYTEA NOT NULL,uploaded_by TEXT NOT NULL,uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()); CREATE INDEX IF NOT EXISTS carrier_documents_carrier_idx ON carrier_documents(carrier_id,uploaded_at DESC);`);
-await pool.query("ALTER TABLE fmcsa_sync_jobs ADD COLUMN IF NOT EXISTS scan_state TEXT, ADD COLUMN IF NOT EXISTS scan_mode TEXT"); await pool.query(`CREATE TABLE IF NOT EXISTS carrier_followups(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,due_at TIMESTAMPTZ NOT NULL,note TEXT DEFAULT '',status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','done')),created_at TIMESTAMPTZ DEFAULT NOW(),completed_at TIMESTAMPTZ); CREATE INDEX IF NOT EXISTS carrier_followups_user_due_idx ON carrier_followups(user_id,status,due_at); CREATE TABLE IF NOT EXISTS carrier_assignments(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,assigned_to INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,assigned_by INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,created_at TIMESTAMPTZ DEFAULT NOW(),UNIQUE(carrier_id));`);await pool.query(`ALTER TABLE carriers ADD COLUMN IF NOT EXISTS duplicate_of_id BIGINT REFERENCES carriers(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS company_officer_1 TEXT, ADD COLUMN IF NOT EXISTS company_officer_2 TEXT, ADD COLUMN IF NOT EXISTS total_drivers INTEGER, ADD COLUMN IF NOT EXISTS truck_units INTEGER, ADD COLUMN IF NOT EXISTS general_freight BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS street_address TEXT, ADD COLUMN IF NOT EXISTS postal_code TEXT, ADD COLUMN IF NOT EXISTS zero_day_verified BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS equipment_evidence_document_id BIGINT REFERENCES carrier_documents(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS equipment_evidence_type TEXT, ADD COLUMN IF NOT EXISTS equipment_evidence_ref TEXT, ADD COLUMN IF NOT EXISTS equipment_verified_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS equipment_verified_by TEXT`); await pool.query(`UPDATE carriers SET created_at='-infinity'::timestamptz WHERE created_at IS NULL`); await pool.query(`CREATE INDEX IF NOT EXISTS carriers_duplicate_of_idx ON carriers(duplicate_of_id)`); await pool.query(`ALTER TABLE carriers ALTER COLUMN created_at SET DEFAULT NOW(), ALTER COLUMN created_at SET NOT NULL`); const email=(process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com').toLowerCase(), pw=process.env.ADMIN_PASSWORD; const r=await pool.query('SELECT id FROM users WHERE email=$1',[email]); if(!r.rowCount&&pw) await pool.query("INSERT INTO users(email,password_hash,role) VALUES($1,$2,'admin')",[email,await bcrypt.hash(pw,12)]); else if(!r.rowCount) console.warn('Set ADMIN_PASSWORD to bootstrap the admin account.'); const recoveryClient=await pool.connect(); try{const guard=await recoveryClient.query("SELECT pg_try_advisory_lock(74025126) AS locked"); if(guard.rows[0].locked){await recoveryClient.query("UPDATE fmcsa_sync_jobs SET status='stopped',stage='Previous FMCSA scan was interrupted by a server restart.',finished_at=NOW() WHERE id=1 AND status IN ('running','stopping')"); await recoveryClient.query("SELECT pg_advisory_unlock(74025126)");}}finally{recoveryClient.release();}}
+await pool.query("ALTER TABLE fmcsa_sync_jobs ADD COLUMN IF NOT EXISTS scan_state TEXT, ADD COLUMN IF NOT EXISTS scan_mode TEXT"); await pool.query(`CREATE TABLE IF NOT EXISTS carrier_followups(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,due_at TIMESTAMPTZ NOT NULL,note TEXT DEFAULT '',status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','done')),created_at TIMESTAMPTZ DEFAULT NOW(),completed_at TIMESTAMPTZ); CREATE INDEX IF NOT EXISTS carrier_followups_user_due_idx ON carrier_followups(user_id,status,due_at); CREATE TABLE IF NOT EXISTS carrier_assignments(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,assigned_to INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,assigned_by INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,created_at TIMESTAMPTZ DEFAULT NOW(),UNIQUE(carrier_id));`);await pool.query(`ALTER TABLE carriers ADD COLUMN IF NOT EXISTS duplicate_of_id BIGINT REFERENCES carriers(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS company_officer_1 TEXT, ADD COLUMN IF NOT EXISTS company_officer_2 TEXT, ADD COLUMN IF NOT EXISTS total_drivers INTEGER, ADD COLUMN IF NOT EXISTS truck_units INTEGER, ADD COLUMN IF NOT EXISTS general_freight BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS street_address TEXT, ADD COLUMN IF NOT EXISTS postal_code TEXT, ADD COLUMN IF NOT EXISTS zero_day_verified BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS equipment_evidence_document_id BIGINT REFERENCES carrier_documents(id) ON DELETE SET NULL, ADD COLUMN IF NOT EXISTS equipment_evidence_type TEXT, ADD COLUMN IF NOT EXISTS equipment_evidence_ref TEXT, ADD COLUMN IF NOT EXISTS equipment_verified_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS equipment_verified_by TEXT`); await pool.query(`UPDATE carriers SET created_at='-infinity'::timestamptz WHERE created_at IS NULL`); await pool.query(`CREATE INDEX IF NOT EXISTS carriers_duplicate_of_idx ON carriers(duplicate_of_id)`); await pool.query(`ALTER TABLE carriers ALTER COLUMN created_at SET DEFAULT NOW(), ALTER COLUMN created_at SET NOT NULL`); await pool.query(`CREATE TABLE IF NOT EXISTS fmcsa_scan_jobs(
+ id BIGSERIAL PRIMARY KEY,
+ user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ state TEXT NOT NULL,
+ scan_mode TEXT NOT NULL,
+ status TEXT NOT NULL,
+ stage TEXT,
+ started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ finished_at TIMESTAMPTZ,
+ result JSONB,
+ error TEXT,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+ );
+ CREATE INDEX IF NOT EXISTS fmcsa_scan_jobs_user_started_idx ON fmcsa_scan_jobs(user_id,started_at DESC);
+ CREATE UNIQUE INDEX IF NOT EXISTS fmcsa_scan_jobs_one_active_per_user_idx ON fmcsa_scan_jobs(user_id) WHERE status IN('queued','running','stopping');
+ CREATE TABLE IF NOT EXISTS fmcsa_scan_results(
+ scan_job_id BIGINT NOT NULL REFERENCES fmcsa_scan_jobs(id) ON DELETE CASCADE,
+ carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ PRIMARY KEY(scan_job_id,carrier_id)
+ );
+ CREATE INDEX IF NOT EXISTS fmcsa_scan_results_carrier_idx ON fmcsa_scan_results(carrier_id);`);
+ const email=(process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com').toLowerCase(), pw=process.env.ADMIN_PASSWORD; const r=await pool.query('SELECT id FROM users WHERE email=$1',[email]); if(!r.rowCount&&pw) await pool.query("INSERT INTO users(email,password_hash,role) VALUES($1,$2,'admin')",[email,await bcrypt.hash(pw,12)]); else if(!r.rowCount) console.warn('Set ADMIN_PASSWORD to bootstrap the admin account.'); const recoveryClient=await pool.connect(); try{const guard=await recoveryClient.query("SELECT pg_try_advisory_lock(74025126) AS locked"); if(guard.rows[0].locked){await recoveryClient.query("UPDATE fmcsa_sync_jobs SET status='stopped',stage='Previous FMCSA scan was interrupted by a server restart.',finished_at=NOW() WHERE id=1 AND status IN ('running','stopping')"); await recoveryClient.query("SELECT pg_advisory_unlock(74025126)");}}finally{recoveryClient.release();}}
 const auth=(q,s,n)=>{if(!q.session.user)return s.status(401).json({error:'Please log in.'});pool.query('SELECT id,email,role,active,access_expires_at,last_login_at,expiry_count FROM users WHERE id=$1',[q.session.user.id]).then(async r=>{const u=r.rows[0];if(!u||!u.active){return q.session.destroy(()=>s.status(401).json({error:'Account is disabled or no longer exists.'}));}if(u.role==='member'&&(!u.access_expires_at||new Date(u.access_expires_at)<=new Date())){await pool.query('UPDATE users SET expiry_count=expiry_count+1 WHERE id=$1',[u.id]);return q.session.destroy(()=>s.status(403).json({error:'30-day access expired. Contact admin. Saved work remains محفوظ.'}));}q.session.user=safe(u);try{await n();}catch(e){console.error('Authenticated route failed:',e);if(!s.headersSent)s.status(500).json({error:'Server error.'});}}).catch(e=>{console.error('Session validation failed:',e);if(!s.headersSent)s.status(503).json({error:'Account validation temporarily unavailable.'});});}; const admin=(q,s,n)=>q.session.user?.role==='admin'?n():s.status(403).json({error:'Admin access required.'});
 async function log(q,action,details={}){await pool.query('INSERT INTO activity_logs(user_id,email,action,details) VALUES($1,$2,$3,$4)',[q.session.user?.id||null,q.session.user?.email||null,action,JSON.stringify(details)]);} const safe=u=>({id:u.id,email:u.email,role:u.role,active:u.active,access_expires_at:u.access_expires_at,last_login_at:u.last_login_at,expiry_count:u.expiry_count});
 app.get('/api/health',async(q,s)=>{try{await pool.query('SELECT 1');s.json({ok:true,database:'connected'});}catch(e){console.error('Health check database failure:',e.message);s.status(503).json({ok:false,database:'unavailable'});}});
@@ -109,7 +131,7 @@ app.post('/api/carriers/:id/mark-called',(q,s)=>auth(q,s,async()=>{const id=Numb
 app.post('/api/admin/import-csv',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{const csv=String(q.body.csv||'');if(!csv||csv.length>15*1024*1024)return s.status(400).json({error:'CSV required, maximum 15 MB.'});const rows=parse(csv,{columns:true,skip_empty_lines:true,relax_column_count:true}),c={mc:process.env.FMCSA_MC_COLUMN||'mc_number',dot:process.env.FMCSA_DOT_COLUMN||'dot_number',name:process.env.FMCSA_NAME_COLUMN||'legal_name',status:process.env.FMCSA_STATUS_COLUMN||'operating_status',state:process.env.FMCSA_STATE_COLUMN||'phy_state',city:process.env.FMCSA_CITY_COLUMN||'phy_city',phone:process.env.FMCSA_PHONE_COLUMN||'telephone',email:process.env.FMCSA_EMAIL_COLUMN||'email_address',equipment:process.env.FMCSA_EQUIPMENT_COLUMN||'equipment',authorityDate:process.env.FMCSA_AUTHORITY_DATE_COLUMN||'authority_start_date',officer1:process.env.FMCSA_OFFICER1_COLUMN||'company_officer_1',officer2:process.env.FMCSA_OFFICER2_COLUMN||'company_officer_2',drivers:process.env.FMCSA_DRIVERS_COLUMN||'total_drivers',trucks:process.env.FMCSA_TRUCKS_COLUMN||'truck_units',freight:process.env.FMCSA_FREIGHT_COLUMN||'crgo_genfreight'};let count=0;for(const x of rows){const mc=String(x[c.mc]||'').trim();if(!mc)continue;const duplicate=await pool.query("SELECT id FROM carriers c WHERE c.duplicate_of_id IS NULL AND c.mc_number<>$1 AND ((NULLIF(regexp_replace(COALESCE($2,''),'[^0-9]','','g'),'') IS NOT NULL AND regexp_replace(COALESCE(c.dot_number,''),'[^0-9]','','g')=regexp_replace(COALESCE($2,''),'[^0-9]','','g')) OR (length(regexp_replace(COALESCE($3,''),'[^0-9]','','g'))>=10 AND length(regexp_replace(COALESCE(c.phone,''),'[^0-9]','','g'))>=10 AND right(regexp_replace(COALESCE(c.phone,''),'[^0-9]','','g'),10)=right(regexp_replace(COALESCE($3,''),'[^0-9]','','g'),10))) LIMIT 1",[mc,x[c.dot]||null,x[c.phone]||null]);if(duplicate.rowCount)continue;const freight=String(x[c.freight]||'').trim().toUpperCase();await pool.query(`INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,source_updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::date,$11,$12,NULLIF($13,'')::int,NULLIF($14,'')::int,$15,NOW()) ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=COALESCE(EXCLUDED.phone,carriers.phone),email=COALESCE(EXCLUDED.email,carriers.email),equipment=COALESCE(EXCLUDED.equipment,carriers.equipment),equipment_evidence_type=CASE WHEN EXCLUDED.equipment IS NOT NULL THEN NULL ELSE carriers.equipment_evidence_type END,equipment_evidence_ref=CASE WHEN EXCLUDED.equipment IS NOT NULL THEN NULL ELSE carriers.equipment_evidence_ref END,equipment_verified_at=CASE WHEN EXCLUDED.equipment IS NOT NULL THEN NULL ELSE carriers.equipment_verified_at END,equipment_verified_by=CASE WHEN EXCLUDED.equipment IS NOT NULL THEN NULL ELSE carriers.equipment_verified_by END,authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW()`,[mc,x[c.dot]||null,x[c.name]||null,x[c.status]||null,x[c.state]||null,x[c.city]||null,x[c.phone]||null,x[c.email]||null,x[c.equipment]||null,String(x[c.authorityDate]||'').replace(/^(\\d{4})(\\d{2})(\\d{2})$/,'$1-$2-$3'),x[c.officer1]||null,x[c.officer2]||null,x[c.drivers]||null,x[c.trucks]||null,['X','Y','YES','TRUE','1'].includes(freight)]);count++;}await log(q,'csv_import',{count});s.json({imported:count,note:'Authority grant date must come from FMCSA authority history; ADD_DATE is not the MC authority date.'});})));
 const US_STATE_CODES=new Set('AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'.split(' '));
 const FMCSA={census:'az4n-8mr2',authority:'inys-ebih',history:'yu5v-wbh6'};
-let activeFmcsaAbortController=null;
+let activeFmcsaAbortController=null,activeFmcsaScanJobId=null;
 function fmcsaStoppedError(){const e=Error('FMCSA scan stopped by administrator.');e.code='FMCSA_SCAN_STOPPED';return e;}
 const fmcsaResponseControls=new WeakMap();
 async function fmcsaFetch(url){
@@ -127,6 +149,11 @@ async function fmcsaReadBody(response,asJson){
 }
 async function assertFmcsaNotStopping(){
  if(activeFmcsaAbortController?.signal.aborted)throw fmcsaStoppedError();
+ if(activeFmcsaScanJobId){
+  const r=await pool.query("SELECT status FROM fmcsa_scan_jobs WHERE id=$1",[activeFmcsaScanJobId]);
+  if(!r.rowCount||r.rows[0].status==='stopping'){const e=Error('This member scan was stopped.');e.code='FMCSA_SCAN_STOPPED';throw e;}
+  return;
+ }
  const r=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
  if(r.rows[0]?.status==='stopping'){const e=Error('FMCSA scan stopped by administrator.');e.code='FMCSA_SCAN_STOPPED';throw e;}
 }
@@ -217,7 +244,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
   if(rows.length<limit)break;
  }
 }
-async function runFmcsaSync(stateCode,scanMode='last-5-months'){
+async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
  const selectedState=String(stateCode||'').trim().toUpperCase();
  const mode=scanMode==='today'?'today':scanMode==='all-active'?'all-active':'last-5-months';
  if(!US_STATE_CODES.has(selectedState))throw Error('A valid single US state is required. All-state scans are disabled.');
@@ -225,7 +252,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
  if(!lock.rows[0].locked){lockClient.release();return {skipped:true,reason:'A sync is already running.'};}
  const started=new Date(),scanController=new AbortController();
- activeFmcsaAbortController=scanController;
+ activeFmcsaAbortController=scanController;activeFmcsaScanJobId=scanJobId;
  let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0,missingGrantDate=0;const todayVerifiedMcNumbers=new Set();
  try{
   // Fail closed: invalidate today's Zero Days rows before any external FMCSA calls.
@@ -343,7 +370,9 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    const vals=[],groups=[];let p=1;
    for(const x of accepted){groups.push('('+Array.from({length:17},()=>String.fromCharCode(36)+p++).join(',')+',NOW())');vals.push(...x);}
    if(!accepted.length){batch.length=0;return;}
-   if(accepted.length)await pool.query("INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,street_address,postal_code,source_updated_at) VALUES "+groups.join(',')+" ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=COALESCE(EXCLUDED.phone,carriers.phone),email=COALESCE(EXCLUDED.email,carriers.email),equipment=COALESCE(EXCLUDED.equipment,carriers.equipment),street_address=COALESCE(EXCLUDED.street_address,carriers.street_address),postal_code=COALESCE(EXCLUDED.postal_code,carriers.postal_code),authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW()",vals);
+   let savedRows=[];
+   if(accepted.length){const saved=await pool.query("INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,street_address,postal_code,source_updated_at) VALUES "+groups.join(',')+" ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=COALESCE(EXCLUDED.phone,carriers.phone),email=COALESCE(EXCLUDED.email,carriers.email),equipment=COALESCE(EXCLUDED.equipment,carriers.equipment),street_address=COALESCE(EXCLUDED.street_address,carriers.street_address),postal_code=COALESCE(EXCLUDED.postal_code,carriers.postal_code),authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW() RETURNING id",vals);savedRows=saved.rows;}
+   if(activeFmcsaScanJobId&&savedRows.length)await pool.query("INSERT INTO fmcsa_scan_results(scan_job_id,carrier_id) SELECT $1,unnest($2::bigint[]) ON CONFLICT(scan_job_id,carrier_id) DO NOTHING",[activeFmcsaScanJobId,savedRows.map(x=>x.id)]);
    imported+=accepted.length;batch.length=0;await updateFmcsaSyncJob('running','Verified MC records saved: '+imported+' so far for '+selectedState+'.',null,null);
   };
   for(const [dot,x] of censusByDot){
@@ -387,7 +416,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_sync',$2)",[process.env.ADMIN_EMAIL||'kevin.reed.bph@gmail.com',JSON.stringify({state:selectedState,scan_mode:mode,imported,census_rows:censusRows,matched_census_rows:matchedCensusRows,authority_rows:authorityRows,history_rows:historyRows,history_dates:historyDateRows,invalid_mc_dockets:invalidMcDockets,missing_original_grant_dates:missingGrantDate,started_at:started.toISOString()})]);
   return {ok:true,state:selectedState,scanMode:mode,imported,censusRows,authorityRows,historyRows,matchedCensusRows,historyDateRows,invalidMcDockets,missingGrantDate};
  }finally{
-  if(activeFmcsaAbortController===scanController)activeFmcsaAbortController=null;
+  if(activeFmcsaAbortController===scanController){activeFmcsaAbortController=null;activeFmcsaScanJobId=null;}
   try{await lockClient.query("SELECT pg_advisory_unlock(74025126)");}finally{lockClient.release();}
  }
 }
@@ -429,9 +458,15 @@ async function scheduledScan(){
   console.error('Scheduled 50-state FMCSA scan error:',e);
  }
 }
-async function updateFmcsaSyncJob(status,stage,result,error){
+async function updateFmcsaSyncJob(status,stage,result,error,scanJobId=activeFmcsaScanJobId){
+ const resultJson=result?JSON.stringify(result):null;
+ if(scanJobId){
+  await pool.query("UPDATE fmcsa_scan_jobs SET status=CASE WHEN fmcsa_scan_jobs.status='stopping' AND $1='running' THEN 'stopping' ELSE $1 END,stage=CASE WHEN fmcsa_scan_jobs.status='stopping' AND $1='running' THEN fmcsa_scan_jobs.stage ELSE $2 END,finished_at=CASE WHEN $1 IN ('completed','failed','stopped') THEN NOW() ELSE fmcsa_scan_jobs.finished_at END,result=COALESCE($3::jsonb,fmcsa_scan_jobs.result),error=$4 WHERE id=$5",
+   [status,stage||null,resultJson,error||null,scanJobId]);
+  return;
+ }
  await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,$1,$2,CASE WHEN $1='running' THEN NOW() ELSE NULL END,CASE WHEN $1 IN ('completed','failed','stopped') THEN NOW() ELSE NULL END,$3,$4) ON CONFLICT(id) DO UPDATE SET status=CASE WHEN fmcsa_sync_jobs.status='stopping' AND EXCLUDED.status='running' THEN 'stopping' ELSE EXCLUDED.status END,stage=CASE WHEN fmcsa_sync_jobs.status='stopping' AND EXCLUDED.status='running' THEN fmcsa_sync_jobs.stage ELSE EXCLUDED.stage END,finished_at=EXCLUDED.finished_at,result=COALESCE(EXCLUDED.result,fmcsa_sync_jobs.result),error=EXCLUDED.error",
- [status,stage||null,result?JSON.stringify(result):null,error||null]);
+  [status,stage||null,resultJson,error||null]);
 }
 app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const states=Array.from(US_STATE_CODES);
@@ -512,6 +547,108 @@ app.get('/api/fmcsa-sync/results/export',(q,s)=>auth(q,s,async()=>{
   }
   await log(q,'scanner_results_exported',{state:job.scan_state,mode:job.scan_mode,format,count:rows.rowCount});
  }catch(e){console.error('Scanner export failed:',e);if(!s.headersSent)s.status(500).json({error:'Could not export scanner results.'});}
+}));
+
+
+async function processMemberFmcsaScan(scanJobId,state,mode){
+ for(;;){
+  const current=await pool.query("SELECT status FROM fmcsa_scan_jobs WHERE id=$1",[scanJobId]);
+  if(!current.rowCount)return;
+  if(current.rows[0].status==='stopping'){
+   await updateFmcsaSyncJob('stopped','This member scan was stopped before completion.',null,null,scanJobId);
+   return;
+  }
+  if(['completed','failed','stopped'].includes(current.rows[0].status))return;
+  try{
+   const result=await runFmcsaSync(state,mode,scanJobId);
+   if(result.skipped){
+    await pool.query("UPDATE fmcsa_scan_jobs SET status='queued',stage='Waiting for the FMCSA scan worker to become available. Your scan and results are kept separate.' WHERE id=$1 AND status<>'stopping'",[scanJobId]);
+    await new Promise(resolve=>setTimeout(resolve,5000));
+    continue;
+   }
+   await updateFmcsaSyncJob('completed','Your '+mode+' scan completed for '+state+'.',result,null,scanJobId);
+   return;
+  }catch(e){
+   if(e.code==='FMCSA_SCAN_STOPPED'){
+    await updateFmcsaSyncJob('stopped','Your scan was stopped. Any already verified records remain saved.',null,null,scanJobId);
+   }else{
+    console.error('Member FMCSA scan '+scanJobId+' failed:',e);
+    await updateFmcsaSyncJob('failed','Your scanner failed for '+state+'.',null,e.message,scanJobId);
+   }
+   return;
+  }
+ }
+}
+app.get('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
+ const r=await pool.query("SELECT id,state,scan_mode,status,stage,started_at,finished_at,result,error FROM fmcsa_scan_jobs WHERE user_id=$1 ORDER BY started_at DESC,id DESC LIMIT 30",[q.session.user.id]);
+ s.json({scans:r.rows});
+}));
+app.post('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
+ const state=String(q.body?.state||'').trim().toUpperCase();
+ const mode=q.body?.mode==='today'?'today':q.body?.mode==='all-active'?'all-active':'last-5-months';
+ if(!US_STATE_CODES.has(state))return s.status(400).json({error:'Select exactly one valid US State.'});
+ try{
+  const r=await pool.query("INSERT INTO fmcsa_scan_jobs(user_id,state,scan_mode,status,stage) VALUES($1,$2,$3,'queued','Your personal scanner is queued.') RETURNING id,state,scan_mode,status,stage,started_at,finished_at,result,error",[q.session.user.id,state,mode]);
+  const job=r.rows[0];
+  s.status(202).json({job});
+  setImmediate(()=>processMemberFmcsaScan(job.id,state,mode).catch(e=>console.error('Could not run member scan '+job.id+':',e)));
+ }catch(e){
+  if(e.code==='23505')return s.status(409).json({error:'Your account already has a scan queued or running. Stop it or wait for it to finish.'});
+  throw e;
+ }
+}));
+app.get('/api/my/fmcsa-scans/:id',(q,s)=>auth(q,s,async()=>{
+ const id=Number(q.params.id);
+ if(!Number.isSafeInteger(id)||id<1)return s.status(400).json({error:'Invalid scan ID.'});
+ const r=await pool.query("SELECT id,user_id,state,scan_mode,status,stage,started_at,finished_at,result,error FROM fmcsa_scan_jobs WHERE id=$1 AND user_id=$2",[id,q.session.user.id]);
+ if(!r.rowCount)return s.status(404).json({error:'Scan not found in your account.'});
+ s.json({job:r.rows[0]});
+}));
+app.get('/api/my/fmcsa-scans/:id/results',(q,s)=>auth(q,s,async()=>{
+ const id=Number(q.params.id),limit=Math.min(100,Math.max(1,Number.parseInt(q.query.limit,10)||40)),offset=Math.max(0,Number.parseInt(q.query.offset,10)||0);
+ if(!Number.isSafeInteger(id)||id<1)return s.status(400).json({error:'Invalid scan ID.'});
+ const job=await pool.query("SELECT id,state,scan_mode,status,stage,started_at,finished_at,result,error FROM fmcsa_scan_jobs WHERE id=$1 AND user_id=$2",[id,q.session.user.id]);
+ if(!job.rowCount)return s.status(404).json({error:'Scan not found in your account.'});
+ const args=[id,q.session.user.id];
+ const count=await pool.query("SELECT COUNT(*)::int AS total FROM fmcsa_scan_results sr JOIN fmcsa_scan_jobs j ON j.id=sr.scan_job_id WHERE sr.scan_job_id=$1 AND j.user_id=$2",args);
+ const rows=await pool.query("SELECT c.id,c.mc_number,c.dot_number,c.legal_name,c.operating_status,c.state,c.city,c.street_address,c.postal_code,c.phone,c.email,c.equipment,c.equipment_verified_at,c.authority_start_date,(CURRENT_DATE-c.authority_start_date) AS mc_age_days,CASE WHEN ls.id IS NULL THEN 'new' ELSE ls.status END AS lead_status FROM fmcsa_scan_results sr JOIN fmcsa_scan_jobs j ON j.id=sr.scan_job_id JOIN carriers c ON c.id=sr.carrier_id LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id=$2 WHERE sr.scan_job_id=$1 AND j.user_id=$2 ORDER BY sr.created_at DESC,c.mc_number ASC LIMIT $3 OFFSET $4",[id,q.session.user.id,limit,offset]);
+ s.json({job:job.rows[0],carriers:rows.rows,total:Number(count.rows[0]?.total||0),limit,offset,has_more:offset+rows.rowCount<Number(count.rows[0]?.total||0)});
+}));
+app.get('/api/my/fmcsa-scans/:id/export',(q,s)=>auth(q,s,async()=>{
+ try{
+  const id=Number(q.params.id),format=String(q.query.format||'csv').toLowerCase();
+  if(!Number.isSafeInteger(id)||id<1)return s.status(400).json({error:'Invalid scan ID.'});
+  if(!['csv','xls'].includes(format))return s.status(400).json({error:'Choose CSV or Excel format.'});
+  const job=await pool.query("SELECT id,state,scan_mode FROM fmcsa_scan_jobs WHERE id=$1 AND user_id=$2",[id,q.session.user.id]);
+  if(!job.rowCount)return s.status(404).json({error:'Scan not found in your account.'});
+  const rows=await pool.query("SELECT c.legal_name,c.mc_number,c.dot_number,c.phone,c.email,c.city,c.state,c.street_address,c.postal_code,c.equipment,c.equipment_verified_at,c.authority_start_date,(CURRENT_DATE-c.authority_start_date) AS mc_age_days,c.operating_status,c.company_officer_1,c.company_officer_2,c.total_drivers,c.truck_units,CASE WHEN ls.id IS NULL THEN 'Not Called' ELSE ls.status END AS lead_status FROM fmcsa_scan_results sr JOIN carriers c ON c.id=sr.carrier_id LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id=$2 WHERE sr.scan_job_id=$1 ORDER BY sr.created_at DESC,c.mc_number ASC",[id,q.session.user.id]);
+  const columns=[['Company','legal_name'],['MC Number','mc_number'],['DOT Number','dot_number'],['Phone','phone'],['Email','email'],['City','city'],['State','state'],['Address','street_address'],['ZIP','postal_code'],['Truck Type','equipment'],['MC Age (Days)','mc_age_days'],['Authority Status','operating_status'],['Call Status','lead_status'],['Owner / Officer 1','company_officer_1'],['Owner / Officer 2','company_officer_2'],['Drivers','total_drivers'],['Truck Units','truck_units']];
+  const value=(row,key)=>key==='equipment'&&!row.equipment_verified_at?'Not Verified':row[key];
+  const safeValue=v=>{let x=String(v??''),trimmed=x.trim();if(trimmed&&'=+-@'.includes(trimmed.charAt(0)))x="'"+x;return x;};
+  const csvCell=v=>'"'+safeValue(v).replace(/"/g,'""')+'"';
+  const fileBase='blue-peak-'+String(job.rows[0].state).toLowerCase()+'-scan-'+id;
+  if(format==='csv'){
+   const csv=String.fromCharCode(65279)+[columns.map(x=>csvCell(x[0])).join(','),...rows.rows.map(row=>columns.map(x=>csvCell(value(row,x[1]))).join(','))].join(String.fromCharCode(13,10));
+   s.setHeader('Content-Type','text/csv; charset=utf-8');
+   s.setHeader('Content-Disposition','attachment; filename="'+fileBase+'.csv"');
+   s.send(csv);
+  }else{
+   const htmlCell=v=>String(safeValue(v)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+   const sheet='<html><head><meta charset="utf-8"></head><body><table><thead><tr>'+columns.map(x=>'<th>'+htmlCell(x[0])+'</th>').join('')+'</tr></thead><tbody>'+rows.rows.map(row=>'<tr>'+columns.map(x=>'<td>'+htmlCell(value(row,x[1]))+'</td>').join('')+'</tr>').join('')+'</tbody></table></body></html>';
+   s.setHeader('Content-Type','application/vnd.ms-excel; charset=utf-8');
+   s.setHeader('Content-Disposition','attachment; filename="'+fileBase+'.xls"');
+   s.send(String.fromCharCode(65279)+sheet);
+  }
+  await log(q,'personal_scanner_exported',{scan_id:id,state:job.rows[0].state,format,count:rows.rowCount});
+ }catch(e){console.error('Personal scanner export failed:',e);if(!s.headersSent)s.status(500).json({error:'Could not export your scanner results.'});}
+}));
+app.post('/api/my/fmcsa-scans/:id/stop',(q,s)=>auth(q,s,async()=>{
+ const id=Number(q.params.id);
+ if(!Number.isSafeInteger(id)||id<1)return s.status(400).json({error:'Invalid scan ID.'});
+ const r=await pool.query("UPDATE fmcsa_scan_jobs SET status='stopping',stage='Stop requested for your personal scan.' WHERE id=$1 AND user_id=$2 AND status IN('queued','running') RETURNING id,status,stage",[id,q.session.user.id]);
+ if(!r.rowCount){const current=await pool.query("SELECT id,status,stage FROM fmcsa_scan_jobs WHERE id=$1 AND user_id=$2",[id,q.session.user.id]);if(!current.rowCount)return s.status(404).json({error:'Scan not found in your account.'});return s.json({job:current.rows[0]});}
+ if(Number(activeFmcsaScanJobId)===id&&activeFmcsaAbortController&&!activeFmcsaAbortController.signal.aborted)activeFmcsaAbortController.abort();
+ s.json({job:r.rows[0]});
 }));
 
 app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
