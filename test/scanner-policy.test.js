@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld } = require('../scanner-policy');
+const { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld, getStatesToScan } = require('../scanner-policy');
 
 test('persistent Socrata 429 is classified as a rate limit', () => {
   assert.equal(isPersistentSocrataRateLimit({ code: 'FMCSA_RATE_LIMITED' }), true);
@@ -26,4 +26,18 @@ test('5+ month eligibility includes cutoff date and older grants only', () => {
   assert.equal(isAtLeastFiveMonthsOld('2026-07-16', now), false);
   assert.equal(isAtLeastFiveMonthsOld(null, now), false);
   assert.equal(isAtLeastFiveMonthsOld('unknown', now), false);
+});
+
+
+test('resume skips only fully completed states from a partial 50-state import', () => {
+  const states = ['AL', 'AK', 'AZ', 'AR'];
+  const snapshot = { scan_mode: 'all-active-50', states_completed: 2, results: [{ state: 'AL', imported: 10 }, { state: 'AK', imported: 4 }] };
+  assert.deepEqual(getStatesToScan(states, snapshot), ['AZ', 'AR']);
+});
+
+test('fresh or completed imports start again from the first state', () => {
+  const states = ['AL', 'AK', 'AZ'];
+  assert.deepEqual(getStatesToScan(states, null), states);
+  assert.deepEqual(getStatesToScan(states, { scan_mode: 'all-active-50', states_completed: 3, results: states.map(state => ({ state })) }), states);
+  assert.deepEqual(getStatesToScan(states, { scan_mode: 'last-5-months', states_completed: 1, results: [{ state: 'AL' }] }), states);
 });

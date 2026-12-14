@@ -1,7 +1,7 @@
 require('dotenv').config();
 const express=require('express'), session=require('express-session'), PgSession=require('connect-pg-simple')(session);
 const {Pool}=require('pg'), bcrypt=require('bcryptjs'), crypto=require('crypto'), cron=require('node-cron'), {parse}=require('csv-parse/sync'), helmet=require('helmet');
-const {isPersistentSocrataRateLimit,isAtLeastFiveMonthsOld}=require('./scanner-policy');
+const {isPersistentSocrataRateLimit,isAtLeastFiveMonthsOld,getStatesToScan}=require('./scanner-policy');
 const app=express(), pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.NODE_ENV==='production'?{rejectUnauthorized:false}:false});
 app.set('trust proxy',1); const sessionSecret=process.env.SESSION_SECRET||crypto.randomBytes(48).toString('hex'); if(!process.env.SESSION_SECRET)console.warn('SESSION_SECRET is not configured; sessions will reset on restart. Set a stable secret in Railway.'); app.use(helmet({contentSecurityPolicy:false})); app.use(express.json({limit:'16mb'})); app.use(session({store:new PgSession({pool,createTableIfMissing:true}),secret:sessionSecret,resave:false,saveUninitialized:false,cookie:{httpOnly:true,secure:process.env.NODE_ENV==='production',sameSite:'lax',maxAge:43200000}})); app.get('/',(req,res)=>res.sendFile(__dirname+'/index.html')); 
 async function init(){await pool.query(`CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT,role TEXT NOT NULL CHECK(role IN('admin','member')),active BOOLEAN NOT NULL DEFAULT TRUE,access_expires_at TIMESTAMPTZ,created_at TIMESTAMPTZ DEFAULT NOW(),last_login_at TIMESTAMPTZ,expiry_count INT DEFAULT 0); CREATE TABLE IF NOT EXISTS access_keys(id SERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE CASCADE,key_hash TEXT NOT NULL,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS carriers(id BIGSERIAL PRIMARY KEY,mc_number TEXT UNIQUE,dot_number TEXT,legal_name TEXT,operating_status TEXT,state TEXT,city TEXT,phone TEXT,email TEXT,equipment TEXT,authority_start_date DATE,source_updated_at TIMESTAMPTZ,company_officer_1 TEXT,company_officer_2 TEXT,total_drivers INTEGER,truck_units INTEGER,general_freight BOOLEAN NOT NULL DEFAULT FALSE); CREATE TABLE IF NOT EXISTS activity_logs(id BIGSERIAL PRIMARY KEY,user_id INT REFERENCES users(id) ON DELETE SET NULL,email TEXT,action TEXT,details JSONB DEFAULT '{}'::jsonb,created_at TIMESTAMPTZ DEFAULT NOW()); CREATE TABLE IF NOT EXISTS fmcsa_sync_jobs(id INT PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,stage TEXT,started_at TIMESTAMPTZ,finished_at TIMESTAMPTZ,result JSONB,error TEXT); CREATE TABLE IF NOT EXISTS fmcsa_socrata_page_cache(cache_key TEXT PRIMARY KEY,dataset TEXT NOT NULL,rows JSONB NOT NULL,saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW()); CREATE INDEX IF NOT EXISTS fmcsa_socrata_page_cache_saved_idx ON fmcsa_socrata_page_cache(saved_at); CREATE TABLE IF NOT EXISTS carrier_lead_status(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,status TEXT NOT NULL DEFAULT 'called' CHECK(status IN('called','not_interested')),called_at TIMESTAMPTZ DEFAULT NOW(),updated_at TIMESTAMPTZ DEFAULT NOW(),UNIQUE(carrier_id,user_id)); CREATE INDEX IF NOT EXISTS carrier_lead_status_user_idx ON carrier_lead_status(user_id,status); CREATE TABLE IF NOT EXISTS carrier_documents(id BIGSERIAL PRIMARY KEY,carrier_id BIGINT NOT NULL REFERENCES carriers(id) ON DELETE CASCADE,document_type TEXT NOT NULL CHECK(document_type IN('COI','W-9','MC Authority Letter','NOA','Voided Check','Other')),file_name TEXT NOT NULL,mime_type TEXT NOT NULL,file_data BYTEA NOT NULL,uploaded_by TEXT NOT NULL,uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()); CREATE INDEX IF NOT EXISTS carrier_documents_carrier_idx ON carrier_documents(carrier_id,uploaded_at DESC);`);
@@ -41,23 +41,28 @@ app.delete('/api/admin/members/:id',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{awai
 app.get('/api/admin/activity',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.json({activity:(await pool.query('SELECT email,action,details,created_at FROM activity_logs ORDER BY created_at DESC LIMIT 500')).rows}))));
 app.get('/api/admin/search-records',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.json({records:(await pool.query("SELECT email,details,created_at FROM activity_logs WHERE action='carrier_search' ORDER BY created_at DESC LIMIT 1000")).rows}))));
 app.get('/api/carriers/export',(q,s)=>auth(q,s,async()=>{try{
- const status=String(q.query.status||'');
+ const status=String(q.query.status||''),format=String(q.query.format||'csv').toLowerCase();
  if(!['called','not_called','all'].includes(status))return s.status(400).json({error:'Choose called, not_called, or all.'});
+ if(!['csv','xls'].includes(format))return s.status(400).json({error:'Choose CSV or Excel format.'});
  const leadFilter=status==='called'?"AND ls.status='called'":status==='not_called'?"AND ls.id IS NULL":'';
  const state=String(q.query.state||'').trim().toUpperCase();
  const stateFilter=state?"AND UPPER(c.state)=$2":'';
  const params=state?[q.session.user.id,state]:[q.session.user.id];
  const rows=await pool.query("SELECT c.legal_name,c.mc_number,c.dot_number,c.phone,c.email,c.city,c.state,c.street_address,c.postal_code,c.equipment,c.equipment_verified_at,c.authority_start_date,(CURRENT_DATE-c.authority_start_date) AS mc_age_days,c.operating_status,c.company_officer_1,c.company_officer_2,c.total_drivers,c.truck_units,CASE WHEN ls.id IS NULL THEN 'Not Called' WHEN ls.status='called' THEN 'Called' ELSE 'Not Called' END AS lead_status FROM carriers c LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id=$1 WHERE UPPER(COALESCE(c.operating_status,''))='ACTIVE' AND c.general_freight=TRUE AND c.duplicate_of_id IS NULL AND c.authority_start_date IS NOT NULL AND c.authority_start_date <= CURRENT_DATE - INTERVAL '5 months' "+stateFilter+" "+leadFilter+" ORDER BY c.authority_start_date DESC NULLS LAST",params);
  const columns=[['Company','legal_name'],['MC Number','mc_number'],['DOT Number','dot_number'],['Phone','phone'],['Email','email'],['City','city'],['State','state'],['Address','street_address'],['ZIP','postal_code'],['Truck Type','equipment'],['MC Age (Days)','mc_age_days'],['Authority Status','operating_status'],['Call Status','lead_status'],['Owner / Officer 1','company_officer_1'],['Owner / Officer 2','company_officer_2'],['Drivers','total_drivers'],['Truck Units','truck_units']];
- const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
- const csv='\uFEFF'+[
-  columns.map(x=>cell(x[0])).join(','),
-  ...rows.rows.map(row=>columns.map(x=>cell(x[1]==='equipment'&&!row.equipment_verified_at?'Not Verified':row[x[1]])).join(','))
- ].join('\r\n');
- s.setHeader('Content-Type','text/csv; charset=utf-8');
- s.setHeader('Content-Disposition','attachment; filename="blue-peak-'+(state?state.toLowerCase()+'-':'')+(status==='all'?'all':status.replace('_','-'))+'-carriers.csv"');
- s.send(csv);
- await log(q,'carrier_list_exported',{status,state:state||'ALL',count:rows.rowCount});
+ const safeValue=v=>{let x=String(v??''),t=x.trim();if(t&&'=+-@'.includes(t.charAt(0)))x="'"+x;return x;};
+ const value=(row,key)=>key==='equipment'&&!row.equipment_verified_at?'Not Verified':row[key];
+ const fileBase='blue-peak-'+(state?state.toLowerCase()+'-':'')+(status==='all'?'all':status.replace('_','-'))+'-carriers';
+ if(format==='csv'){
+  const cell=v=>'"'+safeValue(v).replace(/"/g,'""')+'"';
+  const csv='\uFEFF'+[columns.map(x=>cell(x[0])).join(','),...rows.rows.map(row=>columns.map(x=>cell(value(row,x[1]))).join(','))].join('\r\n');
+  s.setHeader('Content-Type','text/csv; charset=utf-8');s.setHeader('Content-Disposition','attachment; filename="'+fileBase+'.csv"');s.send(csv);
+ }else{
+  const htmlCell=v=>String(safeValue(v)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const sheet='<html><head><meta charset="utf-8"></head><body><table><thead><tr>'+columns.map(x=>'<th>'+htmlCell(x[0])+'</th>').join('')+'</tr></thead><tbody>'+rows.rows.map(row=>'<tr>'+columns.map(x=>'<td>'+htmlCell(value(row,x[1]))+'</td>').join('')+'</tr>').join('')+'</tbody></table></body></html>';
+  s.setHeader('Content-Type','application/vnd.ms-excel; charset=utf-8');s.setHeader('Content-Disposition','attachment; filename="'+fileBase+'.xls"');s.send('\uFEFF'+sheet);
+ }
+ await log(q,'carrier_list_exported',{status,state:state||'ALL',format,count:rows.rowCount});
  }catch(e){s.status(500).json({error:'Could not export carrier list.'})}}));
 app.get('/api/carriers',(q,s)=>auth(q,s,async()=>{
  let w=["UPPER(COALESCE(c.operating_status,''))='ACTIVE'","c.general_freight=TRUE","c.duplicate_of_id IS NULL"];
@@ -689,12 +694,16 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
   }
  });
 })));
-async function runFullActiveDatabaseRefresh(){
- const states=Array.from(US_STATE_CODES),results=[],failures=[];
+async function runFullActiveDatabaseRefresh(resumeSnapshot=null){
+ const states=Array.from(US_STATE_CODES),statesToScan=getStatesToScan(states,resumeSnapshot),completedStates=new Set(states.filter(state=>!statesToScan.includes(state)));
+ const results=Array.isArray(resumeSnapshot?.results)?resumeSnapshot.results.filter(x=>completedStates.has(String(x.state||'').toUpperCase())):[],failures=[];
  let stoppedForRateLimit=false;
+ if(completedStates.size)console.log('Resuming 5+ month FMCSA import: '+completedStates.size+'/50 states already completed; continuing with '+statesToScan.length+' remaining states.');
  try{
   for(let i=0;i<states.length;i++){
-   const state=states[i],current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
+   const state=states[i];
+   if(completedStates.has(state))continue;
+   const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
    if(!current.rowCount||['stopping','stopped'].includes(current.rows[0].status))break;
    await updateFmcsaSyncJob('running','Full shared database import · MCs 5+ months old · State '+(i+1)+'/50 — '+state+'.',null,null);
    try{
@@ -738,10 +747,14 @@ async function runFullActiveDatabaseRefresh(){
 }
 app.post('/api/admin/fmcsa-sync/all-active',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  if(process.env.FMCSA_SYNC_ENABLED==='false')return s.status(503).json({error:'FMCSA sync is disabled by configuration.'});
+ const previous=await pool.query("SELECT status,scan_mode,result FROM fmcsa_sync_jobs WHERE id=1");
+ const prior=previous.rows[0];
+ const resumeSnapshot=prior&&['failed','stopped'].includes(prior.status)&&prior.scan_mode==='all-active-50'&&prior.result?.scan_mode==='all-active-50'&&Number(prior.result.states_completed||0)<US_STATE_CODES.size?prior.result:null;
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error,scan_state,scan_mode) VALUES(1,'running','Starting full 5+ month Active MC database import across all 50 states...',NOW(),NULL,NULL,NULL,NULL,'all-active-50') ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting full 5+ month Active MC database import across all 50 states...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL,scan_state=NULL,scan_mode='all-active-50' WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
  if(!claimed.rowCount){const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");return s.status(409).json({error:'Another FMCSA sync is already running.',...current.rows[0]});}
- s.status(202).json({status:'running',stage:'Full 5+ month Active MC database import queued for all 50 states. Verified records are saved in the shared Carrier Search database.'});
- setImmediate(()=>runFullActiveDatabaseRefresh());
+ const stage=resumeSnapshot?'Resuming previous 5+ month import from the first incomplete state.':'Starting a fresh 5+ month import across all 50 states.';
+ s.status(202).json({status:'running',stage});
+ setImmediate(()=>runFullActiveDatabaseRefresh(resumeSnapshot));
 }));
 app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  if(process.env.FMCSA_SYNC_ENABLED==='false')return s.status(503).json({error:'FMCSA sync is disabled by configuration.'});
