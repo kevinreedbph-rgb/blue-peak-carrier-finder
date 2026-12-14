@@ -727,14 +727,14 @@ async function runFullActiveDatabaseRefresh(resumeSnapshot=null){
  const states=Array.from(US_STATE_CODES),statesToScan=getStatesToScan(states,resumeSnapshot),completedStates=new Set(states.filter(state=>!statesToScan.includes(state)));
  const results=Array.isArray(resumeSnapshot?.results)?resumeSnapshot.results.filter(x=>completedStates.has(String(x.state||'').toUpperCase())):[],failures=[];
  let stoppedForRateLimit=false;
- if(completedStates.size)console.log('Resuming 5+ month FMCSA import: '+completedStates.size+'/50 states already completed; continuing with '+statesToScan.length+' remaining states.');
+ if(completedStates.size)console.log('Resuming all-age FMCSA import: '+completedStates.size+'/50 states already completed; continuing with '+statesToScan.length+' remaining states.');
  try{
   for(let i=0;i<states.length;i++){
    const state=states[i];
    if(completedStates.has(state))continue;
    const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
    if(!current.rowCount||['stopping','stopped'].includes(current.rows[0].status))break;
-   await updateFmcsaSyncJob('running','Full shared database import · MCs 5+ months old · State '+(i+1)+'/50 — '+state+'.',null,null);
+   await updateFmcsaSyncJob('running','Full shared database import · Active MCs of all ages · State '+(i+1)+'/50 — '+state+'.',null,null);
    try{
     const result=await runFmcsaSync(state,'all-active');
     if(result.skipped)throw Error(result.reason||'Another FMCSA sync is running.');
@@ -753,25 +753,25 @@ async function runFullActiveDatabaseRefresh(resumeSnapshot=null){
     }
    }
    const imported=results.reduce((n,x)=>n+x.imported,0);
-   await updateFmcsaSyncJob('running','Full 5+ month database import · '+(i+1)+'/50 states processed · '+imported+' verified MCs saved · '+failures.length+' state errors. Last state: '+state+'.',{scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:imported,current_state:state,results,failures},null);
+   await updateFmcsaSyncJob('running','Full all-age database import · '+(i+1)+'/50 states processed · '+imported+' verified MCs saved · '+failures.length+' state errors. Last state: '+state+'.',{scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:imported,current_state:state,results,failures},null);
   }
   const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
   const totalImported=results.reduce((n,x)=>n+x.imported,0);
   const summary={scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:totalImported,stopped_for_rate_limit:stoppedForRateLimit,results,failures};
   if(['stopping','stopped'].includes(current.rows[0]?.status)){
-   await updateFmcsaSyncJob('stopped','Full 5+ month Active MC database import stopped. '+totalImported+' verified records saved; saved records remain in Carrier Search.',summary,null);
+   await updateFmcsaSyncJob('stopped','Full all-age Active MC database import stopped. '+totalImported+' verified records saved; saved records remain in Carrier Search.',summary,null);
   }else if(failures.length){
    const stage=stoppedForRateLimit
-    ?'Full 5+ month Active MC import paused by FMCSA rate limiting after '+results.length+'/50 states; '+totalImported+' verified records remain saved. Retry after the source limit clears.'
+    ?'Full all-age Active MC import paused by FMCSA rate limiting after '+results.length+'/50 states; '+totalImported+' verified records remain saved. Retry after the source limit clears.'
     :'Full 5+ month Active MC import partially completed: '+results.length+'/50 states, '+totalImported+' records saved. Check state errors and retry.';
    await updateFmcsaSyncJob('failed',stage,summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
   }else{
-   await updateFmcsaSyncJob('completed','Full 5+ month Active MC database import completed across all 50 states. '+totalImported+' verified records saved to shared Carrier Search.',summary,null);
+   await updateFmcsaSyncJob('completed','Full all-age Active MC database import completed across all 50 states. '+totalImported+' verified records saved to shared Carrier Search.',summary,null);
   }
   await pool.query("INSERT INTO activity_logs(email,action,details) VALUES($1,'fmcsa_full_active_import',$2)",[process.env.ADMIN_EMAIL||'kevinreed.bph@gmail.com',JSON.stringify(summary)]);
  }catch(e){
   console.error('Full active MC database import failed:',e);
-  await updateFmcsaSyncJob('failed','Full 5+ month Active MC database import failed.',null,e.message).catch(dbError=>console.error('Could not save full import failure:',dbError));
+  await updateFmcsaSyncJob('failed','Full all-age Active MC database import failed.',null,e.message).catch(dbError=>console.error('Could not save full import failure:',dbError));
  }
 }
 app.post('/api/admin/fmcsa-sync/all-active',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
