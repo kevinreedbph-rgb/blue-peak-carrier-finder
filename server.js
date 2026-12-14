@@ -385,38 +385,15 @@ app.get('/api/admin/fmcsa-sync/status',(q,s)=>auth(q,s,async()=>{if(q.session.us
  s.json(r.rows[0]||{status:'idle',stage:'No scan has been started.'});
 }));
 app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
- const requested=Array.isArray(q.body?.states)?q.body.states.map(x=>String(x).trim().toUpperCase()):[];
- const states=[...new Set(requested)];
- if(!states.length||states.some(x=>!US_STATE_CODES.has(x)))return s.status(400).json({error:'Select one or more valid US states, or select all 50 states.'});
- const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running','Starting selected-state Zero Days scan...',NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting selected-state Zero Days scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
+ const requested=Array.isArray(q.body?.states)?[...new Set(q.body.states.map(x=>String(x).trim().toUpperCase()))]:[];
+ if(requested.length!==1||!US_STATE_CODES.has(requested[0]))return s.status(400).json({error:'Select exactly one valid US State. Multi-state Zero Days scans are disabled.'});
+ const state=requested[0];
+ const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running','Starting Zero Days scan for '+$1+'...',NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting Zero Days scan for '+$1+'...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id",[state]);
  if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.status(409).json({error:'Another FMCSA scan is already running.',...current.rows[0]});}
- s.status(202).json({status:'running',stage:'Zero Days scan queued for '+states.length+' selected state(s), one at a time.'});
- setImmediate(async()=>{
-  const results=[],failures=[];
-  try{
-   for(let i=0;i<states.length;i++){
-    const state=states[i];
-    const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
-    if(current.rows[0]?.status==='stopping')break;
-    await updateFmcsaSyncJob('running','Zero Days · state '+(i+1)+'/'+states.length+' — '+state+'.',null,null);
-    try{
-     const result=await runFmcsaSync(state,'today');
-     if(result.skipped)throw Error(result.reason||'A scan is already running.');
-     results.push({state,imported:result.imported||0,censusRows:result.censusRows||0,authorityRows:result.authorityRows||0,historyRows:result.historyRows||0});
-    }catch(e){
-     if(e.code==='FMCSA_SCAN_STOPPED')break;
-     failures.push({state,error:e.message});
-     console.error('Zero Days scan failed for '+state+':',e);
-    }
-   }
-   const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
-   const summary={states_requested:states.length,states_completed:results.length,states_failed:failures.length,imported:results.reduce((n,x)=>n+x.imported,0),results,failures};
-   if(current.rows[0]?.status==='stopping')await updateFmcsaSyncJob('stopped','Selected-state Zero Days scan stopped by administrator.',summary,null);
-   else if(failures.length)await updateFmcsaSyncJob('failed','Zero Days scan finished with '+failures.length+' state error(s).',summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
-   else await updateFmcsaSyncJob('completed','Zero Days scan completed for all '+results.length+' selected state(s).',summary,null);
-  }catch(e){await updateFmcsaSyncJob('failed','Selected-state Zero Days scan failed.',null,e.message).catch(dbError=>console.error('Could not save Zero Days scan failure:',dbError));}
- });
+ s.status(202).json({status:'running',stage:'Zero Days scan started for '+state+' only.'});
+ setImmediate(async()=>{try{const result=await runFmcsaSync(state,'today');if(result.skipped)throw Error(result.reason||'A scan is already running.');await updateFmcsaSyncJob('completed','Zero Days scan completed for '+state+'.',result,null);}catch(e){if(e.code==='FMCSA_SCAN_STOPPED'){await updateFmcsaSyncJob('stopped','Zero Days scan stopped by administrator.',null,null).catch(console.error);return;}console.error('Zero Days scan failed for '+state+':',e);await updateFmcsaSyncJob('failed','Zero Days scan failed for '+state+'.',null,e.message).catch(console.error);}});
 }));
+
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const requestedState=String(q.body?.state||'').trim().toUpperCase();
  const requestedMode=q.body?.mode==='today'?'today':'last-5-months';
@@ -443,5 +420,5 @@ app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,async()=>{if(q.session.user
  s.status(202).json({status:'queued',stage:'Starting the 0-5 month refresh across all 50 states.'});
  setImmediate(()=>scheduledScan().catch(e=>console.error('Manual 50-state refresh failed:',e)));
 }));
-cron.schedule(process.env.FMCSA_CRON||'0 13 * * *',scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});
+if(process.env.FMCSA_CRON){cron.schedule(process.env.FMCSA_CRON,scheduledScan,{timezone:process.env.FMCSA_TIMEZONE||'America/New_York'});console.log('FMCSA scheduled refresh enabled by explicit FMCSA_CRON configuration:',process.env.FMCSA_CRON);}else{console.log('FMCSA automatic 50-state refresh is disabled; use the selected-State scanner controls.');}
 const port=process.env.PORT||3000;init().then(()=>app.listen(port,()=>console.log('Blue Peak Carrier Finder listening on '+port))).catch(e=>{console.error(e);process.exit(1)});
