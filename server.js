@@ -164,6 +164,7 @@ function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{
 // immediately re-download pages that were already fetched successfully.
 const socrataPageCache=new Map();
 let socrataNextRequestAt=0;
+let socrataAdaptiveGapMs=5000,socrataSuccessStreak=0;
 let socrataRequestQueue=Promise.resolve();
 async function waitForSocrataSlot(){
  let release;
@@ -173,7 +174,7 @@ async function waitForSocrataSlot(){
  try{
   const wait=Math.max(0,socrataNextRequestAt-Date.now());
   if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
-  socrataNextRequestAt=Date.now()+5000;
+  socrataNextRequestAt=Date.now()+socrataAdaptiveGapMs;
  }finally{release();}
 }
 async function cacheSocrataPage(key,dataset,rows){
@@ -185,7 +186,7 @@ async function cacheSocrataPage(key,dataset,rows){
  await pool.query("DELETE FROM fmcsa_socrata_page_cache WHERE saved_at<NOW()-INTERVAL '24 hours'");
 }
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
- let offset=0,limit=5000;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?7:3;
+ let offset=0,limit=10000;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?7:3;
  for(;;){
   await assertFmcsaNotStopping();
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
@@ -211,6 +212,8 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
      rows=await fmcsaReadBody(response,true);
      if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
      await cacheSocrataPage(cacheKey,dataset,rows);
+     socrataSuccessStreak++;
+     if(socrataSuccessStreak>=10){socrataAdaptiveGapMs=Math.max(5000,socrataAdaptiveGapMs-1000);socrataSuccessStreak=0;}
      completed=true;
      break;
     }
@@ -219,6 +222,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+status+(detail?' — '+detail.slice(0,350):''));
     if(![429,500,502,503,504].includes(status))throw lastError;
     let waitMs=status===429?Math.min(900000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
+    if(status===429){socrataAdaptiveGapMs=Math.min(30000,Math.max(10000,socrataAdaptiveGapMs+5000));socrataSuccessStreak=0;}
     if(retryHeader){const seconds=Number(retryHeader),retryDate=Date.parse(retryHeader);if(Number.isFinite(seconds)&&seconds>=0)waitMs=Math.max(waitMs,seconds*1000);else if(Number.isFinite(retryDate))waitMs=Math.max(waitMs,retryDate-Date.now());}
     waitMs=Math.max(1000,Math.min(3600000,waitMs));
     if(!retryHeader)waitMs=Math.round(waitMs*(0.9+Math.random()*0.2));
@@ -226,6 +230,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     await updateFmcsaSyncJob('running','FMCSA rate limit (HTTP '+status+') for dataset '+dataset+'. Scanner is pausing '+Math.ceil(waitMs/1000)+' seconds, then will retry '+(attempt+1)+' of '+retryLimitText+'.'+tokenHint,null,null);
     console.warn('FMCSA HTTP '+status+' for '+dataset+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/'+maxAttempts+').');
     await new Promise(resolve=>setTimeout(resolve,waitMs));
+    if(status===429)socrataNextRequestAt=Math.max(socrataNextRequestAt,Date.now()+socrataAdaptiveGapMs);
    }catch(e){
     if(e.code==='FMCSA_SCAN_STOPPED')throw e;
     if(lastError===e)throw e;
@@ -360,20 +365,15 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
    const mcNumbers=part.map(x=>x[0]),statuses=part.map(x=>x[1]);
    await pool.query("UPDATE carriers AS c SET operating_status=v.status,general_freight=FALSE,zero_day_verified=FALSE,source_updated_at=NOW() FROM unnest($1::text[],$2::text[]) AS v(mc,status) WHERE c.mc_number=v.mc AND UPPER(c.state)=$3",[mcNumbers,statuses,selectedState]);
   }
-  const batch=[],seenMcNumbers=new Set(),seenDotNumbers=new Set(),seenPhoneNumbers=new Set();
+  const batch=[],seenMcNumbers=new Set();
   const flush=async()=>{
    if(!batch.length)return;
-   const dotValues=batch.map(x=>String(x[1]||'').replace(/[^0-9]/g,'')),phoneValues=batch.map(x=>String(x[6]||'').replace(/[^0-9]/g,'').slice(-10));
-   const existing=await pool.query("SELECT v.mc FROM unnest($1::text[],$2::text[],$3::text[]) AS v(mc,dot,phone) WHERE EXISTS(SELECT 1 FROM carriers c WHERE c.duplicate_of_id IS NULL AND c.mc_number<>v.mc AND ((v.dot<>'' AND regexp_replace(COALESCE(c.dot_number,''),'[^0-9]','','g')=v.dot) OR (length(v.phone)=10 AND length(regexp_replace(COALESCE(c.phone,''),'[^0-9]','','g'))>=10 AND right(regexp_replace(COALESCE(c.phone,''),'[^0-9]','','g'),10)=v.phone)))",[batch.map(x=>x[0]),dotValues,phoneValues]);
-   const blocked=new Set(existing.rows.map(x=>x.mc));
-   const accepted=batch.filter(x=>!blocked.has(x[0]));
    const vals=[],groups=[];let p=1;
-   for(const x of accepted){groups.push('('+Array.from({length:17},()=>String.fromCharCode(36)+p++).join(',')+',NOW())');vals.push(...x);}
-   if(!accepted.length){batch.length=0;return;}
-   let savedRows=[];
-   if(accepted.length){const saved=await pool.query("INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,street_address,postal_code,source_updated_at) VALUES "+groups.join(',')+" ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=COALESCE(EXCLUDED.phone,carriers.phone),email=COALESCE(EXCLUDED.email,carriers.email),equipment=COALESCE(EXCLUDED.equipment,carriers.equipment),street_address=COALESCE(EXCLUDED.street_address,carriers.street_address),postal_code=COALESCE(EXCLUDED.postal_code,carriers.postal_code),authority_start_date=EXCLUDED.authority_start_date,company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW() RETURNING id",vals);savedRows=saved.rows;}
+   for(const x of batch){groups.push('('+Array.from({length:17},()=>String.fromCharCode(36)+p++).join(',')+',NOW())');vals.push(...x);}
+   const saved=await pool.query("INSERT INTO carriers(mc_number,dot_number,legal_name,operating_status,state,city,phone,email,equipment,authority_start_date,company_officer_1,company_officer_2,total_drivers,truck_units,general_freight,street_address,postal_code,source_updated_at) VALUES "+groups.join(',')+" ON CONFLICT(mc_number) DO UPDATE SET dot_number=EXCLUDED.dot_number,legal_name=EXCLUDED.legal_name,operating_status=EXCLUDED.operating_status,state=EXCLUDED.state,city=EXCLUDED.city,phone=COALESCE(EXCLUDED.phone,carriers.phone),email=COALESCE(EXCLUDED.email,carriers.email),equipment=COALESCE(EXCLUDED.equipment,carriers.equipment),street_address=COALESCE(EXCLUDED.street_address,carriers.street_address),postal_code=COALESCE(EXCLUDED.postal_code,carriers.postal_code),authority_start_date=COALESCE(EXCLUDED.authority_start_date,carriers.authority_start_date),company_officer_1=EXCLUDED.company_officer_1,company_officer_2=EXCLUDED.company_officer_2,total_drivers=EXCLUDED.total_drivers,truck_units=EXCLUDED.truck_units,general_freight=EXCLUDED.general_freight,source_updated_at=NOW() RETURNING id",vals);
+   const savedRows=saved.rows;
    if(activeFmcsaScanJobId&&savedRows.length)await pool.query("INSERT INTO fmcsa_scan_results(scan_job_id,carrier_id) SELECT $1,unnest($2::bigint[]) ON CONFLICT(scan_job_id,carrier_id) DO NOTHING",[activeFmcsaScanJobId,savedRows.map(x=>x.id)]);
-   imported+=accepted.length;batch.length=0;await updateFmcsaSyncJob('running','Verified MC records saved: '+imported+' so far for '+selectedState+'.',null,null);
+   imported+=batch.length;batch.length=0;await updateFmcsaSyncJob('running','Verified MC records saved: '+imported+' so far for '+selectedState+'.',null,null);
   };
   for(const [dot,x] of censusByDot){
    const authorities=authByDot.get(dot)||[];
@@ -385,16 +385,14 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
     if(!eligibleMcNumbers.has(a.mc)||!latest||latest.latestConflict||latest.latestStatus!=='ACTIVE')continue;
     currentlyActiveMcNumbers.add(a.mc);
     if(seenMcNumbers.has(a.mc))continue;
-    const originalGrantDate=startByDocket.get(a.docket);
-    if(!originalGrantDate){missingGrantDate++;continue;}
-    const grantDay=String(originalGrantDate).slice(0,10);
+    const originalGrantDate=startByDocket.get(a.docket)||null;
+    if(!originalGrantDate){missingGrantDate++;if(mode!=='all-active')continue;}
+    const grantDay=originalGrantDate?String(originalGrantDate).slice(0,10):null;
     const todayUs=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),todayUtc=new Date().toISOString().slice(0,10);
-    if(mode==='today'&&(grantDay!==todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED'))continue;
+    if(mode==='today'&&(!grantDay||grantDay!==todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED'))continue;
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
-    if(mode==='last-5-months'&&(grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
-    const normalizedDot=String(dot||'').replace(/[^0-9]/g,''),normalizedPhone=String(x.phone||'').replace(/[^0-9]/g,'').slice(-10);
-    if((normalizedDot&&seenDotNumbers.has(normalizedDot))||(normalizedPhone.length===10&&seenPhoneNumbers.has(normalizedPhone)))continue;
-    seenMcNumbers.add(a.mc);if(normalizedDot)seenDotNumbers.add(normalizedDot);if(normalizedPhone.length===10)seenPhoneNumbers.add(normalizedPhone);
+    if(mode==='last-5-months'&&(!grantDay||grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
+    seenMcNumbers.add(a.mc);
     if(mode==='today')todayVerifiedMcNumbers.add(a.mc);
     batch.push([a.mc,dot,x.legal_name||null,'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,(x.truck_units!==undefined&&x.truck_units!==null&&String(x.truck_units).trim()!==''?Number(x.truck_units):null),true,x.phy_street||null,x.phy_zip||null]);
     if(batch.length>=25)await flush();
