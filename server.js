@@ -220,6 +220,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     const status=response.status,retryHeader=response.headers.get('Retry-After');
     const detail=await fmcsaReadBody(response,false).catch(()=> '');
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+status+(detail?' — '+detail.slice(0,350):''));
+    if(status===429)lastError.code='FMCSA_RATE_LIMITED';
     if(![429,500,502,503,504].includes(status))throw lastError;
     let waitMs=status===429?Math.min(900000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
     if(status===429){socrataAdaptiveGapMs=Math.min(30000,Math.max(10000,socrataAdaptiveGapMs+5000));socrataSuccessStreak=0;}
@@ -685,6 +686,7 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
 })));
 async function runFullActiveDatabaseRefresh(){
  const states=Array.from(US_STATE_CODES),results=[],failures=[];
+ let stoppedForRateLimit=false;
  try{
   for(let i=0;i<states.length;i++){
    const state=states[i],current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
@@ -699,17 +701,27 @@ async function runFullActiveDatabaseRefresh(){
     if(e.code==='FMCSA_SCAN_STOPPED')break;
     failures.push({state,error:e.message});
     console.error('Full active MC database import failed for '+state+':',e);
+    // A persistent Socrata 429 is a shared dataset-level limit, not a state-specific
+    // failure. Do not immediately hammer the same datasets for the remaining states.
+    if(e.code==='FMCSA_RATE_LIMITED'){
+     stoppedForRateLimit=true;
+     console.warn('Full active MC database import paused after a persistent Socrata HTTP 429 in '+state+'. Previously verified records remain saved; retry after the source limit clears.');
+     break;
+    }
    }
    const imported=results.reduce((n,x)=>n+x.imported,0);
    await updateFmcsaSyncJob('running','Full all-age database import · '+(i+1)+'/50 states processed · '+imported+' verified MCs saved · '+failures.length+' state errors. Last state: '+state+'.',{scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:imported,current_state:state,results,failures},null);
   }
   const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
   const totalImported=results.reduce((n,x)=>n+x.imported,0);
-  const summary={scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:totalImported,results,failures};
+  const summary={scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:totalImported,stopped_for_rate_limit:stoppedForRateLimit,results,failures};
   if(['stopping','stopped'].includes(current.rows[0]?.status)){
    await updateFmcsaSyncJob('stopped','Full all-age Active MC database import stopped. '+totalImported+' verified records saved; saved records remain in Carrier Search.',summary,null);
   }else if(failures.length){
-   await updateFmcsaSyncJob('failed','Full all-age Active MC import partially completed: '+results.length+'/50 states, '+totalImported+' records saved. Check state errors and retry.',summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
+   const stage=stoppedForRateLimit
+    ?'Full all-age Active MC import paused by FMCSA rate limiting after '+results.length+'/50 states; '+totalImported+' verified records remain saved. Retry after the source limit clears.'
+    :'Full all-age Active MC import partially completed: '+results.length+'/50 states, '+totalImported+' records saved. Check state errors and retry.';
+   await updateFmcsaSyncJob('failed',stage,summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
   }else{
    await updateFmcsaSyncJob('completed','Full all-age Active MC database import completed across all 50 states. '+totalImported+' verified records saved to shared Carrier Search.',summary,null);
   }
