@@ -34,6 +34,33 @@ app.get('/api/health',async(q,s)=>{try{await pool.query('SELECT 1');s.json({ok:t
 app.post('/api/login',async(q,s)=>{const email=String(q.body.email||'').trim().toLowerCase(), credential=String(q.body.password||''); const r=await pool.query('SELECT * FROM users WHERE email=$1',[email]),u=r.rows[0]; if(!u||!u.active)return s.status(401).json({error:'Account not found or disabled.'}); if(u.role==='admin'){if(!u.password_hash||!await bcrypt.compare(credential,u.password_hash))return s.status(401).json({error:'Invalid login details.'});}else{if(!u.access_expires_at||new Date(u.access_expires_at)<=new Date()){await pool.query('UPDATE users SET expiry_count=expiry_count+1 WHERE id=$1',[u.id]);return s.status(403).json({error:'30-day access expired. Contact admin. Saved work remains محفوظ.'});}const k=await pool.query('SELECT * FROM access_keys WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1',[u.id]);if(!k.rowCount||!await bcrypt.compare(credential,k.rows[0].key_hash))return s.status(401).json({error:'Invalid login details.'});}
 await pool.query('UPDATE users SET last_login_at=NOW() WHERE id=$1',[u.id]);q.session.user=safe(u);await log(q,'login');s.json({user:safe(u)});});
 app.post('/api/logout',(q,s)=>auth(q,s,async()=>{await log(q,'logout');q.session.destroy(()=>s.json({ok:true}));})); app.get('/api/me',(q,s)=>auth(q,s,()=>s.json({user:q.session.user})));
+
+app.get('/api/admin/database-backup',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
+ const client=await pool.connect();
+ let inTransaction=false;
+ try{
+  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY'); inTransaction=true;
+  const found=await client.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename");
+  const tables=[];
+  for(const item of found.rows){
+   const name=item.tablename,quoted='"'+name.replace(/"/g,'""')+'"';
+   const columns=await client.query("SELECT column_name,data_type,udt_name,is_nullable,column_default,ordinal_position FROM information_schema.columns WHERE table_schema='public' AND table_name=$1 ORDER BY ordinal_position",[name]);
+   const rows=await client.query('SELECT * FROM public.'+quoted);
+   tables.push({name,columns:columns.rows, rowCount:rows.rowCount, rows:rows.rows});
+  }
+  await client.query('COMMIT'); inTransaction=false;
+  const backup={format:'blue-peak-postgres-data-snapshot',version:1,generatedAt:new Date().toISOString(),database:'Blue Peak Carrier Finder production',warning:'Contains private business and account data, including password/access-key hashes and uploaded carrier documents. Store securely. This is a data snapshot, not a one-click restore file.',tables};
+  const stamp=new Date().toISOString().replace(/[:.]/g,'-');
+  s.setHeader('Content-Type','application/json; charset=utf-8');
+  s.setHeader('Content-Disposition','attachment; filename="blue-peak-database-backup-'+stamp+'.json"');
+  s.setHeader('Cache-Control','no-store, private');
+  s.send(JSON.stringify(backup));
+ }catch(e){
+  if(inTransaction)await client.query('ROLLBACK').catch(()=>{});
+  console.error('Admin database snapshot failed:',e);
+  if(!s.headersSent)s.status(500).json({error:'Database snapshot failed. No database records were changed.'});
+ }finally{client.release();}
+})));
 app.post('/api/admin/members',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{const email=String(q.body.email||'').trim().toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return s.status(400).json({error:'Enter a valid email.'});const key=crypto.randomBytes(18).toString('base64url'),hash=await bcrypt.hash(key,12),expiry=new Date(Date.now()+30*86400000);let r=await pool.query('SELECT * FROM users WHERE email=$1',[email]),u;if(r.rowCount){u=r.rows[0];if(u.role==='admin')return s.status(400).json({error:'Cannot replace admin account.'});u=(await pool.query('UPDATE users SET active=TRUE,access_expires_at=$2 WHERE id=$1 RETURNING *',[u.id,expiry])).rows[0];await pool.query('UPDATE access_keys SET expires_at=NOW() WHERE user_id=$1',[u.id]);}else u=(await pool.query("INSERT INTO users(email,role,access_expires_at) VALUES($1,'member',$2) RETURNING *",[email,expiry])).rows[0];await pool.query('INSERT INTO access_keys(user_id,key_hash,expires_at) VALUES($1,$2,$3)',[u.id,hash,expiry]);await log(q,'member_access_issued',{email,expires_at:expiry});s.json({member:safe(u),accessKey:key});})));
 app.get('/api/admin/members',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.json({members:(await pool.query('SELECT id,email,role,active,access_expires_at,last_login_at,expiry_count,created_at FROM users ORDER BY role,email')).rows}))));
 app.patch('/api/admin/members/:id',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{await pool.query("UPDATE users SET active=$1 WHERE id=$2 AND role='member'",[!!q.body.active,+q.params.id]);await log(q,'member_status_changed',{id:+q.params.id,active:!!q.body.active});s.json({ok:true});})));
