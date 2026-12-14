@@ -106,7 +106,7 @@ function cacheSocrataPage(key,rows){
  while(socrataPageCache.size>24)socrataPageCache.delete(socrataPageCache.keys().next().value);
 }
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
- let offset=0,limit=500;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?7:3;
+ let offset=0,limit=5000;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?7:3;
  for(;;){
   await assertFmcsaNotStopping();
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
@@ -135,9 +135,9 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     const detail=await fmcsaReadBody(response,false).catch(()=> '');
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+status+(detail?' — '+detail.slice(0,350):''));
     if(![429,500,502,503,504].includes(status))throw lastError;
-    let waitMs=status===429?Math.min(300000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
+    let waitMs=status===429?Math.min(900000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
     if(retryHeader){const seconds=Number(retryHeader),retryDate=Date.parse(retryHeader);if(Number.isFinite(seconds)&&seconds>=0)waitMs=Math.max(waitMs,seconds*1000);else if(Number.isFinite(retryDate))waitMs=Math.max(waitMs,retryDate-Date.now());}
-    waitMs=Math.max(1000,Math.min(300000,waitMs));
+    waitMs=Math.max(1000,Math.min(3600000,waitMs));
     const retryLimitText=String(maxAttempts),tokenHint=hasAppToken?'':' No Socrata App Token is configured; the scanner is using the shared unauthenticated request pool.';
     await updateFmcsaSyncJob('running','FMCSA rate limit reached for dataset '+dataset+'. Waiting '+Math.ceil(waitMs/1000)+' seconds before retry '+(attempt+1)+' of '+retryLimitText+'.'+tokenHint,null,null);
     console.warn('FMCSA HTTP '+status+' for '+dataset+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/'+maxAttempts+').');
@@ -199,7 +199,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
    return {ok:true,state:selectedState,imported:0,censusRows,matchedCensusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note:'No eligible Census rows were returned; existing records were left untouched.'};
   }
   const chunks=(items,size)=>{const out=[];for(let i=0;i<items.length;i+=size)out.push(items.slice(i,i+size));return out;};
-  const dotChunks=chunks(Array.from(censusByDot.keys()),250),authByDot=new Map();
+  const dotChunks=chunks(Array.from(censusByDot.keys()),500),authByDot=new Map();
   await updateFmcsaSyncJob('running','Step 2/3: Checking MC property-authority dockets for '+selectedState+' DOT numbers...',null,null);
   for(let i=0;i<dotChunks.length;i++){
    const quotedDots=dotChunks[i].map(x=>"'"+x+"'").join(',');
@@ -225,7 +225,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months'){
   // rather than allowing a pending secondary docket to downgrade an active MC.
   const docketSet=new Set();
   for(const arr of authByDot.values())for(const a of arr)docketSet.add(a.docket);
-  const docketChunks=chunks(Array.from(docketSet),250),startByDocket=new Map(),latestHistoryByDocket=new Map();
+  const docketChunks=chunks(Array.from(docketSet),500),startByDocket=new Map(),latestHistoryByDocket=new Map();
   await updateFmcsaSyncJob('running','Step 3/3: Resolving latest authority status and original Granted dates for '+selectedState+'...',null,null);
   for(let i=0;i<docketChunks.length;i++){
    const quotedDockets=docketChunks[i].map(x=>"'"+x.replace(/'/g,"''")+"'").join(',');
