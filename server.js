@@ -173,7 +173,7 @@ async function waitForSocrataSlot(){
  try{
   const wait=Math.max(0,socrataNextRequestAt-Date.now());
   if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
-  socrataNextRequestAt=Date.now()+3000;
+  socrataNextRequestAt=Date.now()+5000;
  }finally{release();}
 }
 async function cacheSocrataPage(key,dataset,rows){
@@ -703,7 +703,7 @@ async function runFullActiveDatabaseRefresh(){
     console.error('Full active MC database import failed for '+state+':',e);
    }
    const imported=results.reduce((n,x)=>n+x.imported,0);
-   await updateFmcsaSyncJob('running','Full all-age database import · '+(i+1)+'/50 states processed · '+imported+' MCs saved · '+failures.length+' state errors.',null,null);
+   await updateFmcsaSyncJob('running','Full all-age database import · '+(i+1)+'/50 states processed · '+imported+' verified MCs saved · '+failures.length+' state errors. Last state: '+state+'.',{scan_mode:'all-active-50',states_completed:results.length,states_failed:failures.length,total_imported:imported,current_state:state,results,failures},null);
   }
   const current=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
   const totalImported=results.reduce((n,x)=>n+x.imported,0);
