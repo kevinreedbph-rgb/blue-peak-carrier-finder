@@ -66,7 +66,7 @@ async function fmcsaFetch(url){
  const requestController=new AbortController(),timeout=setTimeout(()=>requestController.abort(),60000),active=activeFmcsaAbortController;
  const stopListener=()=>requestController.abort();
  if(active){if(active.signal.aborted){clearTimeout(timeout);throw fmcsaStoppedError();}active.signal.addEventListener('abort',stopListener,{once:true});}
- try{const headers={'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'};if(process.env.SOCRATA_APP_TOKEN)headers['X-App-Token']=process.env.SOCRATA_APP_TOKEN.trim();const response=await fetch(url,{headers,signal:requestController.signal});fmcsaResponseControls.set(response,{requestController,timeout,active,stopListener});return response;}
+ try{const headers={'Accept':'application/json','User-Agent':'BluePeakCarrierFinder/1.0'};const rawSocrataToken=process.env.SOCRATA_APP_TOKEN;const socrataToken=typeof rawSocrataToken==='string'?rawSocrataToken.trim():'';if(socrataToken&&/^[\\x20-\\x7E]+$/.test(socrataToken)){headers['X-App-Token']=socrataToken;}else if(socrataToken){console.warn('SOCRATA_APP_TOKEN contains unsupported characters; ignoring it. Set a valid ASCII Socrata App Token in Railway.');}const response=await fetch(url,{headers,signal:requestController.signal});fmcsaResponseControls.set(response,{requestController,timeout,active,stopListener});return response;}
  catch(e){clearTimeout(timeout);if(active)active.signal.removeEventListener('abort',stopListener);if(active?.signal.aborted)throw fmcsaStoppedError();if(requestController.signal.aborted)throw Error('FMCSA request timed out after 60 seconds.');throw e;}
 }
 async function fmcsaReadBody(response,asJson){
