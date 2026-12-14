@@ -19,16 +19,17 @@ app.get('/api/admin/activity',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.json({act
 app.get('/api/admin/search-records',(q,s)=>auth(q,s,()=>admin(q,s,async()=>s.json({records:(await pool.query("SELECT email,details,created_at FROM activity_logs WHERE action='carrier_search' ORDER BY created_at DESC LIMIT 1000")).rows}))));
 app.get('/api/carriers/export',(q,s)=>auth(q,s,async()=>{try{
  const status=String(q.query.status||'');
- if(!['called','not_called'].includes(status))return s.status(400).json({error:'Choose called or not_called.'});
- const rows=await pool.query("SELECT c.legal_name,c.mc_number,c.dot_number,c.phone,c.email,c.city,c.state,c.street_address,c.postal_code,c.equipment,c.equipment_verified_at,c.authority_start_date,(CURRENT_DATE-c.authority_start_date) AS mc_age_days,c.operating_status,c.company_officer_1,c.company_officer_2,c.total_drivers,c.truck_units FROM carriers c LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id=$1 WHERE UPPER(COALESCE(c.operating_status,''))='ACTIVE' AND c.general_freight=TRUE AND c.duplicate_of_id IS NULL AND "+(status==='called'?"ls.status='called'":"ls.id IS NULL")+" ORDER BY c.authority_start_date DESC NULLS LAST",[q.session.user.id]);
- const columns=[['Company','legal_name'],['MC Number','mc_number'],['DOT Number','dot_number'],['Phone','phone'],['Email','email'],['City','city'],['State','state'],['Address','street_address'],['ZIP','postal_code'],['Truck Type','equipment'],['MC Age (Days)','mc_age_days'],['Authority Status','operating_status'],['Owner / Officer 1','company_officer_1'],['Owner / Officer 2','company_officer_2'],['Drivers','total_drivers'],['Truck Units','truck_units']];
+ if(!['called','not_called','all'].includes(status))return s.status(400).json({error:'Choose called, not_called, or all.'});
+ const leadFilter=status==='called'?\"AND ls.status='called'\":status==='not_called'?\"AND ls.id IS NULL\":'';
+ const rows=await pool.query(\"SELECT c.legal_name,c.mc_number,c.dot_number,c.phone,c.email,c.city,c.state,c.street_address,c.postal_code,c.equipment,c.equipment_verified_at,c.authority_start_date,(CURRENT_DATE-c.authority_start_date) AS mc_age_days,c.operating_status,c.company_officer_1,c.company_officer_2,c.total_drivers,c.truck_units,CASE WHEN ls.id IS NULL THEN 'Not Called' WHEN ls.status='called' THEN 'Called' ELSE 'Not Called' END AS lead_status FROM carriers c LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id=$1 WHERE UPPER(COALESCE(c.operating_status,''))='ACTIVE' AND c.general_freight=TRUE AND c.duplicate_of_id IS NULL \"+leadFilter+\" ORDER BY c.authority_start_date DESC NULLS LAST\",[q.session.user.id]);
+ const columns=[['Company','legal_name'],['MC Number','mc_number'],['DOT Number','dot_number'],['Phone','phone'],['Email','email'],['City','city'],['State','state'],['Address','street_address'],['ZIP','postal_code'],['Truck Type','equipment'],['MC Age (Days)','mc_age_days'],['Authority Status','operating_status'],['Call Status','lead_status'],['Owner / Officer 1','company_officer_1'],['Owner / Officer 2','company_officer_2'],['Drivers','total_drivers'],['Truck Units','truck_units']];
  const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
  const csv='\uFEFF'+[
   columns.map(x=>cell(x[0])).join(','),
   ...rows.rows.map(row=>columns.map(x=>cell(x[1]==='equipment'&&!row.equipment_verified_at?'Not Verified':row[x[1]])).join(','))
  ].join('\r\n');
  s.setHeader('Content-Type','text/csv; charset=utf-8');
- s.setHeader('Content-Disposition','attachment; filename="blue-peak-'+status.replace('_','-')+'-carriers.csv"');
+ s.setHeader('Content-Disposition','attachment; filename="blue-peak-'+(status==='all'?'all':status.replace('_','-'))+'-carriers.csv"');
  s.send(csv);
  await log(q,'carrier_list_exported',{status,count:rows.rowCount});
  }catch(e){s.status(500).json({error:'Could not export carrier list.'})}}));
