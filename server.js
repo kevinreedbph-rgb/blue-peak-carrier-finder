@@ -144,7 +144,7 @@ async function waitForSocrataSlot(){
  try{
   const wait=Math.max(0,socrataNextRequestAt-Date.now());
   if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
-  socrataNextRequestAt=Date.now()+2000;
+  socrataNextRequestAt=Date.now()+3000;
  }finally{release();}
 }
 function cacheSocrataPage(key,rows){
@@ -186,8 +186,9 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     let waitMs=status===429?Math.min(900000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
     if(retryHeader){const seconds=Number(retryHeader),retryDate=Date.parse(retryHeader);if(Number.isFinite(seconds)&&seconds>=0)waitMs=Math.max(waitMs,seconds*1000);else if(Number.isFinite(retryDate))waitMs=Math.max(waitMs,retryDate-Date.now());}
     waitMs=Math.max(1000,Math.min(3600000,waitMs));
-    const retryLimitText=String(maxAttempts),tokenHint=hasAppToken?'':' No Socrata App Token is configured; the scanner is using the shared unauthenticated request pool.';
-    await updateFmcsaSyncJob('running','FMCSA rate limit reached for dataset '+dataset+'. Waiting '+Math.ceil(waitMs/1000)+' seconds before retry '+(attempt+1)+' of '+retryLimitText+'.'+tokenHint,null,null);
+    if(!retryHeader)waitMs=Math.round(waitMs*(0.9+Math.random()*0.2));
+    const retryLimitText=String(maxAttempts),tokenHint=hasAppToken?'':' Add a valid SOCRATA_APP_TOKEN in Railway Variables for a dedicated Socrata request pool.';
+    await updateFmcsaSyncJob('running','FMCSA rate limit (HTTP '+status+') for dataset '+dataset+'. Scanner is pausing '+Math.ceil(waitMs/1000)+' seconds, then will retry '+(attempt+1)+' of '+retryLimitText+'.'+tokenHint,null,null);
     console.warn('FMCSA HTTP '+status+' for '+dataset+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/'+maxAttempts+').');
     await new Promise(resolve=>setTimeout(resolve,waitMs));
    }catch(e){
