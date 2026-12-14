@@ -725,7 +725,6 @@ app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  });
 })));
 
-}));
 app.post('/api/admin/fmcsa-sync/all',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  if(process.env.FMCSA_SYNC_ENABLED==='false')return s.status(503).json({error:'FMCSA sync is disabled by configuration.'});
  const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");
