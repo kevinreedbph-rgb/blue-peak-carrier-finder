@@ -47,6 +47,38 @@ app.delete('/api/admin/carrier-documents/:id',(q,s)=>auth(q,s,()=>admin(q,s,asyn
 
 app.patch('/api/carriers/:id/equipment',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{const id=Number(q.params.id),allowed=new Set(['Dry Van','Reefer','Box Truck','Hotshot','Flatbed','Step Deck','Power Only','Other']),requested=Array.isArray(q.body.equipment)?q.body.equipment:[q.body.equipment],equipment=[...new Set(requested.map(x=>String(x||'').trim()).filter(Boolean))];if(!Number.isSafeInteger(id)||id<1)return s.status(400).json({error:'Invalid carrier.'});if(equipment.some(x=>!allowed.has(x)))return s.status(400).json({error:'Invalid equipment type.'});let docId=null;if(equipment.length){docId=Number(q.body.documentId);if(!Number.isSafeInteger(docId)||!(await pool.query('SELECT id FROM carrier_documents WHERE id=$1 AND carrier_id=$2',[docId,id])).rowCount)return s.status(400).json({error:'Upload and select a real document belonging to this carrier.'});}const value=equipment.length?equipment.join(', '):null;const r=await pool.query('UPDATE carriers SET equipment=$1,equipment_evidence_type=CASE WHEN $2::bigint IS NULL THEN NULL ELSE (SELECT document_type FROM carrier_documents WHERE id=$2) END,equipment_evidence_ref=CASE WHEN $2::bigint IS NULL THEN NULL ELSE (SELECT file_name FROM carrier_documents WHERE id=$2) END,equipment_evidence_document_id=$2,equipment_verified_at=CASE WHEN $1::text IS NULL THEN NULL ELSE NOW() END,equipment_verified_by=CASE WHEN $1::text IS NULL THEN NULL ELSE $3 END WHERE id=$4 RETURNING id,equipment,equipment_evidence_type,equipment_verified_at',[value,docId,q.session.user.email,id]);if(!r.rowCount)return s.status(404).json({error:'Carrier not found.'});await log(q,'carrier_equipment_document_verified',{carrier_id:id,equipment,document_id:docId});s.json({ok:true,...r.rows[0]});})));
 
+app.post('/api/workspace/remove-duplicates',(q,s)=>auth(q,s,async()=>{
+ const client=await pool.connect();
+ try{
+  await client.query('BEGIN');
+  const r=await client.query('SELECT id,mc_number,dot_number,phone,created_at FROM carriers ORDER BY created_at ASC NULLS LAST,id ASC');
+  const rows=r.rows,parent=new Map(rows.map(x=>[String(x.id),String(x.id)]));
+  const find=x=>{let p=parent.get(x);while(p!==parent.get(p))p=parent.get(p);let cur=x;while(parent.get(cur)!==p){const next=parent.get(cur);parent.set(cur,p);cur=next;}return p;};
+  const union=(a,b)=>{const ra=find(a),rb=find(b);if(ra!==rb)parent.set(rb,ra);};
+  const seen=new Map();
+  for(const row of rows){
+   const id=String(row.id), keys=[];
+   const mc=String(row.mc_number||'').replace(/[^0-9]/g,'');if(mc)keys.push('mc:'+mc);
+   const dot=String(row.dot_number||'').replace(/[^0-9]/g,'');if(dot)keys.push('dot:'+dot);
+   const digits=String(row.phone||'').replace(/[^0-9]/g,'');if(digits.length>=10)keys.push('phone:'+digits.slice(-10));
+   for(const key of keys){if(seen.has(key))union(id,seen.get(key));else seen.set(key,id);}
+  }
+  const groups=new Map();
+  for(const row of rows){const root=find(String(row.id));if(!groups.has(root))groups.set(root,[]);groups.get(root).push(row);}
+  const duplicateIds=[],canonicalIds=[];
+  for(const group of groups.values()){
+   if(group.length<2)continue;
+   group.sort((a,b)=>String(a.created_at||'').localeCompare(String(b.created_at||''))||Number(a.id)-Number(b.id));
+   const canonical=String(group[0].id);
+   for(const item of group.slice(1)){duplicateIds.push(String(item.id));canonicalIds.push(canonical);}
+  }
+  await client.query('UPDATE carriers SET duplicate_of_id=NULL WHERE duplicate_of_id IS NOT NULL');
+  if(duplicateIds.length)await client.query('UPDATE carriers c SET duplicate_of_id=v.canonical_id::bigint FROM unnest($1::bigint[],$2::bigint[]) AS v(id,canonical_id) WHERE c.id=v.id',[duplicateIds,canonicalIds]);
+  await client.query('INSERT INTO activity_logs(user_id,email,action,details) VALUES($1,$2,$3,$4)',[q.session.user.id,q.session.user.email,'duplicate_cleanup',{removed:duplicateIds.length,kept:rows.length-duplicateIds.length}]);
+  await client.query('COMMIT');
+  s.json({ok:true,removed:duplicateIds.length,kept:rows.length-duplicateIds.length});
+ }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
+}));
 app.get('/api/workspace/duplicates',(q,s)=>auth(q,s,async()=>{const mc=String(q.query.mc||'').trim(),dot=String(q.query.dot||'').trim(),phone=String(q.query.phone||'').trim();if(!mc&&!dot&&!phone)return s.status(400).json({error:'Enter MC, DOT, or phone.'});const terms=[],args=[];if(mc){args.push(mc);terms.push('upper(mc_number)=upper($1)')}if(dot){args.push(dot);terms.push('dot_number=$'+args.length)}if(phone){args.push('%'+phone.replace(/\D/g,'').slice(-10)+'%');terms.push("regexp_replace(COALESCE(phone,''),'[^0-9]','','g') LIKE $"+args.length)}const r=await pool.query('SELECT id,mc_number,dot_number,legal_name,phone,city,state FROM carriers WHERE '+terms.join(' OR ')+' LIMIT 50',args);s.json({duplicate:r.rowCount>0,matches:r.rows});}));
 app.get('/api/workspace/followups',(q,s)=>auth(q,s,async()=>{const r=await pool.query("SELECT f.id,f.due_at,f.note,f.status,c.mc_number,c.dot_number,c.legal_name FROM carrier_followups f JOIN carriers c ON c.id=f.carrier_id WHERE f.user_id=$1 ORDER BY f.status,f.due_at LIMIT 300",[q.session.user.id]);s.json({followups:r.rows});}));
 app.post('/api/workspace/followups',(q,s)=>auth(q,s,async()=>{const ref=String(q.body.carrier_ref||'').trim(),due=Date.parse(q.body.due_at);if(!ref||!Number.isFinite(due))return s.status(400).json({error:'Enter MC/DOT and due date.'});const c=await pool.query('SELECT id FROM carriers WHERE upper(mc_number)=upper($1) OR dot_number=$1 LIMIT 1',[ref]);if(!c.rowCount)return s.status(404).json({error:'Carrier not found in shared database.'});await pool.query('INSERT INTO carrier_followups(carrier_id,user_id,due_at,note) VALUES($1,$2,$3,$4)',[c.rows[0].id,q.session.user.id,new Date(due),String(q.body.note||'').slice(0,1000)]);s.json({ok:true});}));
