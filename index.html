@@ -124,7 +124,7 @@ loadUsd();
 async function api(p,o={}){let r=await fetch('/api'+p,{credentials:'same-origin',headers:{'Content-Type':'application/json'},...o}),raw=await r.text(),d={};try{d=raw?JSON.parse(raw):{}}catch(e){d={error:'Server returned a non-JSON response',detail:raw.slice(0,300)}}if(!r.ok)throw Error(d.detail?(d.error||'Request failed')+': '+d.detail:(d.error||('HTTP '+r.status)));return d}
 function esc(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function login(){const msg=document.getElementById('msg');try{let d=await api('/login',{method:'POST',body:JSON.stringify({email:document.getElementById('email').value,password:document.getElementById('password').value})});show(d.user)}catch(e){msg.textContent=e.message}}
-let currentUserRole='member',currentUserEmail='';function show(u){currentUserRole=u.role||'member';currentUserEmail=String(u.email||'').trim().toLowerCase();document.getElementById('login').classList.add('hidden');['paymentFront','platform','overviewHeading','overviewFeatures','pricing','access'].forEach(id=>document.getElementById(id)?.classList.add('hidden'));document.getElementById('app').classList.remove('hidden');showWorkspacePage('dashboardHome');if(u.role==='admin'){document.getElementById('assignmentPanel').classList.remove('hidden');document.getElementById('performancePanel').classList.remove('hidden');document.getElementById('assignmentNav').classList.remove('hidden');document.getElementById('performanceNav').classList.remove('hidden');document.getElementById('admin').classList.remove('hidden');document.getElementById('adminNav').classList.remove('hidden');document.getElementById('adminFullActiveImportButton').classList.remove('hidden');document.getElementById('adminCheckFullActiveImportButton').classList.remove('hidden');document.getElementById('adminFullActiveImportNote').classList.remove('hidden')}document.getElementById('adminScannerControls').classList.remove('hidden');document.getElementById('teamScannerResults').classList.remove('hidden');loadFollowups();loadMyAssignments();if(u.role==='admin'){loadAssignments();loadPerformance()}window.scrollTo(0,0)}
+let currentUserRole='member',currentUserEmail='';function show(u){currentUserRole=u.role||'member';currentUserEmail=String(u.email||'').trim().toLowerCase();document.getElementById('login').classList.add('hidden');['paymentFront','platform','overviewHeading','overviewFeatures','pricing','access'].forEach(id=>document.getElementById(id)?.classList.add('hidden'));document.getElementById('app').classList.remove('hidden');showWorkspacePage('dashboardHome');if(u.role==='admin'){document.getElementById('assignmentPanel').classList.remove('hidden');document.getElementById('performancePanel').classList.remove('hidden');document.getElementById('assignmentNav').classList.remove('hidden');document.getElementById('performanceNav').classList.remove('hidden');document.getElementById('admin').classList.remove('hidden');document.getElementById('adminNav').classList.remove('hidden');document.getElementById('adminFullActiveImportButton').classList.remove('hidden');document.getElementById('adminCheckFullActiveImportButton').classList.remove('hidden');document.getElementById('adminFullActiveImportNote').classList.remove('hidden')}document.getElementById('adminScannerControls').classList.remove('hidden');document.getElementById('teamScannerResults').classList.remove('hidden');loadFollowups();loadMyAssignments();if(u.role==='admin'){loadAssignments();loadPerformance();checkFullActiveDatabaseImport()}window.scrollTo(0,0)}
 function showWorkspacePage(id){const ids=['paymentApp','teamScannerPanel','myAssignedPanel','duplicatePanel','followupPanel','assignmentPanel','performancePanel','carrierSearchPanel','copiedCarrierPanel','admin'];ids.forEach(x=>{const el=document.getElementById(x);if(el)el.classList.toggle('active',x===id)});document.querySelectorAll('.dash-nav [data-page]').forEach(b=>b.setAttribute('aria-current',b.dataset.page===id?'page':'false'));const home=id==='dashboardHome';document.querySelector('.dash-hero').classList.toggle('hidden',!home);document.querySelector('.dash-stats').classList.toggle('hidden',!home);document.querySelector('.dash-section-title').classList.toggle('hidden',!home);if(id==='teamScannerPanel')startScannerResultsPolling();else stopScannerResultsPolling();window.scrollTo(0,0)}
 function openDailyLeads(){document.getElementById('age').value='last-2-days';document.getElementById('leadStatus').value='new';document.getElementById('state').value='';carrierOffset=0;showWorkspacePage('carrierSearchPanel');document.getElementById('feedStatus').textContent='Daily New Leads · all states · not called';search()}
 async function logout(){await api('/logout',{method:'POST'});location.reload()}
@@ -175,20 +175,30 @@ async function checkFmcsaStatus(){const m=document.getElementById('teamSyncMsg')
 async function stopFmcsaSync(){const m=document.getElementById('teamSyncMsg'),b=document.getElementById('teamStopSyncButton');if(!activePersonalScanId){m.textContent='Select one of your own scans before stopping it.';return}b.disabled=true;m.textContent='Sending stop request for your scan…';try{const d=await api('/my/fmcsa-scans/'+activePersonalScanId+'/stop',{method:'POST'});m.textContent=d.job?.stage||'Stop request sent for your personal scan.';await loadScannerHistory()}catch(e){m.textContent='Could not stop your scan: '+e.message}finally{b.disabled=false}}
 async function runFmcsaSync(mode='last-5-months'){const m=document.getElementById('syncMsg'),buttons=[document.getElementById('syncTodayButton'),document.getElementById('syncFiveMonthsButton')],stop=document.getElementById('stopSyncButton'),scanState=document.getElementById('state').value;if(!scanState){m.textContent='Select one state in Carrier Search before starting a state scan.';return}buttons.forEach(x=>x.disabled=true);stop.classList.remove('hidden');m.textContent='Starting '+(mode==='today'?'today-only':'last-five-months')+' FMCSA scan for '+scanState+'…';try{await api('/admin/fmcsa-sync',{method:'POST',body:JSON.stringify({state:scanState,mode})});const started=Date.now();while(Date.now()-started<30*60*1000){await new Promise(resolve=>setTimeout(resolve,4000));let d;try{d=await api('/admin/fmcsa-sync/status')}catch(e){m.textContent='Scan is running; checking status again…';continue}if(d.status==='completed'){const r=d.result||{};m.textContent='Scan completed ('+(mode==='today'?'Granted Today · 0 Days':'Last 5 Months')+' for '+scanState+'). Imported '+(r.imported||0)+' matching carrier records. Census checked: '+(r.censusRows||0)+', authority rows: '+(r.authorityRows||0)+', history rows: '+(r.historyRows||0)+'.';document.getElementById('age').value=mode==='today'?'today':'last-5-months';document.getElementById('state').value=scanState;document.getElementById('leadStatus').value='new';document.getElementById('dailyNewBtn').textContent='Show All Leads';await search();return}if(d.status==='failed')throw Error(d.error||d.stage||'FMCSA scan failed.');if(d.status==='stopped'){m.textContent=d.stage||'FMCSA scan stopped. Existing records were not deactivated.';return}m.textContent=(d.status==='stopping'?'Stopping FMCSA scan… ':'FMCSA scan running in background… ')+(d.stage||'Processing source data.')}throw Error('The scan is still running in the background. Reopen the dashboard and check the scan status.')}catch(e){m.textContent='Scan status: '+e.message}finally{buttons.forEach(x=>x.disabled=false);stop.disabled=false;stop.classList.add('hidden')}}
 async function checkFullActiveDatabaseImport(){
- const box=document.getElementById('adminFullActiveImportStatus');
- try{
-  const d=await api('/admin/fmcsa-sync/status'),r=d.result||{};
-  box.classList.remove('hidden');
-  box.textContent=(d.status||'unknown').toUpperCase()+' · '+(d.stage||'')+(r.total_imported!==undefined?' · Verified MCs saved: '+Number(r.total_imported).toLocaleString():'')+(d.error?' · '+d.error:'');
-  const running=['running','stopping'].includes(d.status);
-  document.getElementById('adminStopFullActiveImportButton').classList.toggle('hidden',!running);
-  return d;
- }catch(e){
-  box.classList.remove('hidden');
-  box.textContent='Could not read database import status: '+e.message;
-  return null;
+  const box=document.getElementById('adminFullActiveImportStatus');
+  const checkButton=document.getElementById('adminCheckFullActiveImportButton');
+  if(!box)return null;
+  if(checkButton)checkButton.disabled=true;
+  try{
+   const d=await api('/admin/fmcsa-sync/status'),r=d.result||{};
+   box.classList.remove('hidden');
+   const details=[];
+   if(r.total_imported!==undefined)details.push('Verified MCs saved: '+Number(r.total_imported).toLocaleString());
+   if(r.states_completed!==undefined)details.push('States completed: '+r.states_completed+'/50');
+   if(r.states_failed!==undefined)details.push('State errors: '+r.states_failed);
+   if(r.current_state)details.push('Current state: '+r.current_state);
+   if(d.started_at)details.push('Started: '+new Date(d.started_at).toLocaleString());
+   if(d.finished_at)details.push('Finished: '+new Date(d.finished_at).toLocaleString());
+   box.textContent=(d.status||'unknown').toUpperCase()+' · '+(d.stage||'No progress details returned.')+(details.length?' · '+details.join(' · '):'')+(d.error?' · Error: '+d.error:'');
+   const running=['running','stopping'].includes(d.status);
+   document.getElementById('adminStopFullActiveImportButton').classList.toggle('hidden',!running);
+   return d;
+  }catch(e){
+   box.classList.remove('hidden');
+   box.textContent='Could not read database import status: '+e.message+'. Confirm you are logged in with the Admin account, then retry.';
+   return null;
+  }finally{if(checkButton)checkButton.disabled=false}
  }
-}
 async function startFullActiveDatabaseImport(){
  const button=document.getElementById('adminFullActiveImportButton'),box=document.getElementById('adminFullActiveImportStatus'),stop=document.getElementById('adminStopFullActiveImportButton');
  if(!confirm('Import and verify currently ACTIVE general-freight MCs of every age across all 50 states into the shared Carrier Search database? FMCSA may rate-limit requests, and the saved records will appear as they are verified.'))return;
