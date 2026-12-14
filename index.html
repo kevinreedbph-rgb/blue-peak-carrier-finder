@@ -20,7 +20,40 @@ main{max-width:1440px;margin:auto;padding:34px clamp(16px,4vw,56px) 70px}.hero{d
 .dash-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 18px}.dash-stat{background:#fff;border:1px solid #d8e4f5;border-radius:13px;padding:16px;box-shadow:0 5px 16px #173d6b0c}.dash-stat b{display:block;font-size:20px;color:#0b4e9d;margin-bottom:4px}.dash-stat span{font-size:12px;color:#607391}
 #app .panel{background:#fff;color:#122748;border-color:#d8e4f5;box-shadow:0 8px 24px #193e6a10}#app .panel h2,#app .panel h3{color:#122748}#app .panel p,#app .panel label{color:#506583}#app input,#app select,#app textarea{background:#f8fbff;color:#122748;border-color:#c9d8ec}#app th{background:#edf4fc;color:#385476}#app td{border-color:#e2eaf5;color:#203a60}#app .notice{background:#edf5ff;color:#294c76}#app .fine{color:#657b9a}#app .secondary{background:#f1f6fc;color:#21436e;border-color:#c9d9ee}#app .primary{background:linear-gradient(110deg,#0866d7,#168de0)}#app .feature{background:#f7faff;border-color:#dce7f5}#app .feature p{color:#607391}.dash-section-title{margin:22px 0 10px;font-size:19px;color:#12345f}
 @media(max-width:850px){#app{grid-template-columns:1fr}.dash-side{padding:12px;gap:8px}.dash-brand{padding:5px 8px 10px}.dash-nav{grid-template-columns:repeat(2,minmax(0,1fr))}.dash-side .dash-logout{margin-top:0}.dash-stats{grid-template-columns:1fr 1fr}}
-@media(max-width:520px){.dash-stats{grid-template-columns:1fr}.dash-main{padding:14px}}</style></head>
+@media(max-width:520px){.dash-stats{grid-template-columns:1fr}.dash-main{padding:14px}}
+/* Desktop workspace: compact scanner rail and full-width carrier grid */
+@media(min-width:1100px){
+#teamScannerPanel{display:grid;grid-template-columns:minmax(0,1fr) 230px;gap:12px;align-items:start}
+#teamScannerPanel>.section-head{grid-column:1/-1;margin-bottom:4px}
+#teamScannerPanel>#adminScannerControls{grid-column:1;display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:0}
+#teamScannerPanel>#teamScannerResults{grid-column:2;grid-row:2;display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;border:1px solid #d8e4f5;border-radius:12px;background:#f5f9ff;min-width:0}
+#teamScannerPanel>#teamScannerResults button{width:100%;margin:0}
+#teamScannerPanel>#teamScannerResults .notice{margin:0}
+#carrierSearchPanel{padding:15px}
+#carrierSearchPanel .results-wrap{overflow-x:hidden}
+#carrierSearchPanel table{width:100%;min-width:0;table-layout:fixed}
+#carrierSearchPanel th,#carrierSearchPanel td{padding:7px 5px;font-size:10.5px;line-height:1.35;overflow-wrap:anywhere;word-break:break-word}
+#carrierSearchPanel th{font-size:10px}
+#carrierSearchPanel th:nth-child(1),#carrierSearchPanel td:nth-child(1){width:5%}
+#carrierSearchPanel th:nth-child(2),#carrierSearchPanel td:nth-child(2){width:13%}
+#carrierSearchPanel th:nth-child(3),#carrierSearchPanel td:nth-child(3){width:8%}
+#carrierSearchPanel th:nth-child(4),#carrierSearchPanel td:nth-child(4){width:12%}
+#carrierSearchPanel th:nth-child(5),#carrierSearchPanel td:nth-child(5){width:8%}
+#carrierSearchPanel th:nth-child(6),#carrierSearchPanel td:nth-child(6){width:10%}
+#carrierSearchPanel th:nth-child(7),#carrierSearchPanel td:nth-child(7){width:6%}
+#carrierSearchPanel th:nth-child(8),#carrierSearchPanel td:nth-child(8){width:10%}
+#carrierSearchPanel th:nth-child(9),#carrierSearchPanel td:nth-child(9){width:5%}
+#carrierSearchPanel th:nth-child(10),#carrierSearchPanel td:nth-child(10){width:6%}
+#carrierSearchPanel th:nth-child(11),#carrierSearchPanel td:nth-child(11){width:8%}
+#carrierSearchPanel th:nth-child(12),#carrierSearchPanel td:nth-child(12){width:9%}
+#carrierSearchPanel .copy-btn{padding:3px 5px;font-size:10px}
+#carrierSearchPanel td button{max-width:100%;white-space:normal;padding:5px;font-size:10px}
+}
+@media(min-width:851px) and (max-width:1099px){
+#carrierSearchPanel .results-wrap{overflow-x:auto}
+#carrierSearchPanel table{min-width:1000px}
+}
+</style></head>
 <body>
 <header class="topbar"><a class="brand" href="#"><span class="logo">BP</span><span>BLUE PEAK HOLDING LLC<small>Carrier Finder · Dispatch Management</small></span></a><nav class="nav"><a href="#platform">Platform</a><a href="#pricing">Pricing</a><a href="#access">Team Access</a><a class="navbtn" href="#access">Sign In</a></nav></header>
 <main>
