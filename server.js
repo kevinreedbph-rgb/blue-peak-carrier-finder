@@ -219,7 +219,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
 }
 async function runFmcsaSync(stateCode,scanMode='last-5-months'){
  const selectedState=String(stateCode||'').trim().toUpperCase();
- const mode=scanMode==='today'?'today':'last-5-months';
+ const mode=scanMode==='today'?'today':scanMode==='all-active'?'all-active':'last-5-months';
  if(!US_STATE_CODES.has(selectedState))throw Error('A valid single US state is required. All-state scans are disabled.');
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
@@ -485,7 +485,7 @@ app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,async()=>{if(q.sessio
 
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const requestedState=String(q.body?.state||'').trim().toUpperCase();
- const requestedMode=q.body?.mode==='today'?'today':'last-5-months';
+ const requestedMode=q.body?.mode==='today'?'today':q.body?.mode==='all-active'?'all-active':'last-5-months';
  if(!US_STATE_CODES.has(requestedState))return s.status(400).json({error:'Select exactly one valid US state. All-state scans are disabled.'});
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error) VALUES(1,'running','Starting FMCSA scan...',NOW(),NULL,NULL,NULL) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting FMCSA scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
  if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'running',stage:'Scan already running.'});}
