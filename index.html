@@ -202,8 +202,8 @@ async function checkFullActiveDatabaseImport(){
  }
 async function startFullActiveDatabaseImport(){
  const button=document.getElementById('adminFullActiveImportButton'),box=document.getElementById('adminFullActiveImportStatus'),stop=document.getElementById('adminStopFullActiveImportButton');
- if(!confirm('Import and verify only ACTIVE general-freight MC authorities at least five calendar months old across all 50 states into the shared Carrier Search database? MCs with missing grant dates will be excluded. FMCSA may rate-limit requests, and verified records will be saved as they are confirmed.'))return;
- button.disabled=true;box.classList.remove('hidden');stop.classList.remove('hidden');box.textContent='Starting full 5+ month Active MC import across all 50 states…';
+ if(!confirm('Import and verify ACTIVE general-freight MC authorities of all ages across all 50 states into the shared Carrier Search database? MCs with missing grant dates will be excluded. FMCSA may rate-limit requests, and verified records will be saved as they are confirmed.'))return;
+ button.disabled=true;box.classList.remove('hidden');stop.classList.remove('hidden');box.textContent='Starting full all-age Active MC import across all 50 states…';
  try{
   await api('/admin/fmcsa-sync/all-active',{method:'POST'});
   const started=Date.now();
