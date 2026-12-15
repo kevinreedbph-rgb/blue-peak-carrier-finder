@@ -357,7 +357,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
    return {ok:true,state:selectedState,imported:0,censusRows,matchedCensusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note:'No eligible Census rows were returned; existing records were left untouched.'};
   }
   const chunks=(items,size)=>{const out=[];for(let i=0;i<items.length;i+=size)out.push(items.slice(i,i+size));return out;};
-  const dotChunks=chunks(Array.from(censusByDot.keys()),1000),authByDot=new Map();
+  const dotChunks=chunks(Array.from(censusByDot.keys()),100),authByDot=new Map();
   await updateFmcsaSyncJob('running','Step 2/3: Checking MC property-authority dockets for '+selectedState+' DOT numbers...',null,null);
   for(let i=0;i<dotChunks.length;i++){
    const quotedDots=dotChunks[i].map(x=>"'"+x+"'").join(',');
@@ -383,7 +383,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
   // rather than allowing a pending secondary docket to downgrade an active MC.
   const docketSet=new Set();
   for(const arr of authByDot.values())for(const a of arr)docketSet.add(a.docket);
-  const docketChunks=chunks(Array.from(docketSet),1000),startByDocket=new Map(),latestHistoryByDocket=new Map();
+  const docketChunks=chunks(Array.from(docketSet),100),startByDocket=new Map(),latestHistoryByDocket=new Map();
   await updateFmcsaSyncJob('running','Step 3/3: Resolving latest authority status and original Granted dates for '+selectedState+'...',null,null);
   for(let i=0;i<docketChunks.length;i++){
    const quotedDockets=docketChunks[i].map(x=>"'"+x.replace(/'/g,"''")+"'").join(',');
