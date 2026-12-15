@@ -645,7 +645,7 @@ app.get('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
  const r=await pool.query("SELECT id,state,scan_mode,status,stage,started_at,finished_at,result,error FROM fmcsa_scan_jobs WHERE user_id=$1 ORDER BY started_at DESC,id DESC LIMIT 30",[q.session.user.id]);
  s.json({scans:r.rows});
 }));
-app.post('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>s.status(410).json({error:'Personal FMCSA scans are disabled. Use the Admin shared State scanner; all team members can view its results.'}));
+app.post('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>s.status(410).json({error:'Personal FMCSA scans are disabled. Use the Admin shared State scanner; all team members can view its results.'})));
 app.get('/api/my/fmcsa-scans/:id',(q,s)=>auth(q,s,async()=>{
  const id=Number(q.params.id);
  if(!Number.isSafeInteger(id)||id<1)return s.status(400).json({error:'Invalid scan ID.'});
