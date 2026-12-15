@@ -575,11 +575,23 @@ app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>
 app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  const controller=activeFmcsaAbortController;
  if(controller&&!controller.signal.aborted)controller.abort();
- // Keep the shared job in STOPPING until its worker acknowledges cancellation and
- // releases the advisory lock. This also covers the tiny start-before-worker race.
- const nextStatus='stopping';
- const nextStage=controller?'Stop requested. Aborting the active FMCSA request/retry wait; scan will finalize as STOPPED.':'Stop requested. Waiting for the queued scanner worker to acknowledge cancellation.';
- const r=await pool.query("UPDATE fmcsa_sync_jobs SET status=$1,stage=$2,finished_at=CASE WHEN $1='stopped' THEN NOW() ELSE finished_at END,error=NULL WHERE id=1 AND status IN ('running','stopping') RETURNING status,stage",[nextStatus,nextStage]);
+ // If this process has no worker, prove the shared advisory lock is free before
+ // finalizing an orphaned job. A live worker (including another replica) keeps STOPPING.
+ let orphaned=false,lockClient=null,lockReleased=false;
+ if(!controller){
+  lockClient=await pool.connect();
+  try{
+   const guard=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
+   orphaned=Boolean(guard.rows[0]?.locked);
+   if(orphaned){
+    const done=await pool.query("UPDATE fmcsa_sync_jobs SET status='stopped',stage='No active scanner worker found; stop finalized safely.',finished_at=NOW(),error=NULL WHERE id=1 AND status IN ('running','stopping') RETURNING status,stage");
+    if(done.rowCount){await lockClient.query("SELECT pg_advisory_unlock(74025126)");lockClient.release();lockReleased=true;return s.json(done.rows[0]);}
+    await lockClient.query("SELECT pg_advisory_unlock(74025126)");
+   }
+  }finally{if(lockClient&&!lockReleased)lockClient.release();}
+ }
+ const nextStage=controller?'Stop requested. Aborting the active FMCSA request/retry wait; scan will finalize as STOPPED.':'Stop requested. Waiting for the active scanner worker to acknowledge cancellation.';
+ const r=await pool.query("UPDATE fmcsa_sync_jobs SET status='stopping',stage=$1,error=NULL WHERE id=1 AND status IN ('running','stopping') RETURNING status,stage",[nextStage]);
  if(!r.rowCount){const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'idle',stage:'No running scan.'});}
  s.json(r.rows[0]);
 }));
