@@ -443,7 +443,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
     if(/^age-/.test(mode)&&(!grantDay||!authorityGrantMatchesMode(grantDay,mode,todayUtc)))continue;
     // The 1–2 truck rule applies only to MCs up to and including five months old.
     // The 4–6 month scan straddles the cutoff, so only its 4–5 month portion is restricted.
-    if((mode==='last-5-months'||(mode==='age-4-6'&&grantDay>=fiveMonthsAgo.toISOString().slice(0,10)))&&![1,2].includes(Number(x.truck_units)))continue;
+    if((mode==='last-5-months'||(/^age-/.test(mode)&&grantDay>=fiveMonthsAgo.toISOString().slice(0,10)))&&![1,2].includes(Number(x.truck_units)))continue;
     seenMcNumbers.add(a.mc);
     if(mode==='today')todayVerifiedMcNumbers.add(a.mc);
     batch.push([a.mc,dot,x.legal_name||null,'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,(x.truck_units!==undefined&&x.truck_units!==null&&String(x.truck_units).trim()!==''?Number(x.truck_units):null),true,x.phy_street||null,x.phy_zip||null]);
