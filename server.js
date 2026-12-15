@@ -632,6 +632,12 @@ async function processMemberFmcsaScan(scanJobId,state,mode){
  }finally{memberFmcsaScanWorkers.delete(Number(scanJobId))}
 }
 app.get('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
+ // A process restart destroys in-memory scan workers. Recover orphaned Stop requests
+ // once this process confirms that no worker for the member job is alive.
+ const stale=await pool.query("SELECT id FROM fmcsa_scan_jobs WHERE user_id=$1 AND status='stopping' ORDER BY id DESC",[q.session.user.id]);
+ for(const row of stale.rows){
+  if(!memberFmcsaScanWorkers.has(Number(row.id))) await pool.query("UPDATE fmcsa_scan_jobs SET status='stopped',stage='Stop completed. The previous scan worker is no longer active.',finished_at=COALESCE(finished_at,NOW()) WHERE id=$1 AND user_id=$2 AND status='stopping'",[row.id,q.session.user.id]);
+ }
  const r=await pool.query("SELECT id,state,scan_mode,status,stage,started_at,finished_at,result,error FROM fmcsa_scan_jobs WHERE user_id=$1 ORDER BY started_at DESC,id DESC LIMIT 30",[q.session.user.id]);
  s.json({scans:r.rows});
 }));
