@@ -14,6 +14,15 @@ function isAtLeastFiveMonthsOld(grantDate, now = new Date()) {
   return grantDate <= getFiveMonthCutoffDate(now);
 }
 
+function isTruckCountEligibleForScan(mode, grantDate, truckUnits, now = new Date()) {
+  const scanMode = String(mode || '');
+  const restrictedByAge = scanMode === 'today' || scanMode === 'last-5-months' ||
+    (/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(scanMode) &&
+      typeof grantDate === 'string' && grantDate >= getFiveMonthCutoffDate(now));
+  if (!restrictedByAge) return true;
+  return Number.isInteger(Number(truckUnits)) && [1, 2].includes(Number(truckUnits));
+}
+
 function getStatesToScan(states, snapshot) {
   if (!Array.isArray(states) || !states.length) return [];
   if (!snapshot || snapshot.scan_mode !== 'all-active-50' || Number(snapshot.states_completed || 0) >= states.length) return [...states];
@@ -25,4 +34,4 @@ function isPersistentSocrataRateLimit(error) {
   return Boolean(error && error.code === 'FMCSA_RATE_LIMITED');
 }
 
-module.exports = { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld, getStatesToScan };
+module.exports = { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld, isTruckCountEligibleForScan, getStatesToScan };
