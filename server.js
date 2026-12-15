@@ -580,7 +580,7 @@ app.get('/api/fmcsa-sync/results/export',(q,s)=>auth(q,s,async()=>{
   const jobResult=await pool.query("SELECT status,stage,started_at,scan_state,scan_mode FROM fmcsa_sync_jobs WHERE id=1");
   const job=jobResult.rows[0];
   if(!job?.started_at||!job.scan_state)return s.status(404).json({error:'No selected-state scanner results are available yet.'});
-  const rows=await pool.query("SELECT c.legal_name,c.mc_number,c.dot_number,c.phone,c.email,c.city,c.state,c.street_address,c.postal_code,c.equipment,c.equipment_verified_at,c.authority_start_date,(CURRENT_DATE-c.authority_start_date) AS mc_age_days,c.operating_status,c.company_officer_1,c.company_officer_2,c.total_drivers,c.truck_units,CASE WHEN ls.id IS NULL THEN 'Not Called' ELSE ls.status END AS lead_status FROM carriers c LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id=$3 WHERE c.source_updated_at >= $1 AND UPPER(c.state)=$2 AND UPPER(COALESCE(c.operating_status,''))='ACTIVE' AND c.general_freight=TRUE AND c.duplicate_of_id IS NULL AND c.authority_start_date IS NOT NULL AND c.authority_start_date <= CURRENT_DATE - INTERVAL '5 months' ORDER BY c.source_updated_at DESC,c.mc_number ASC",[job.started_at,job.scan_state,q.session.user.id]);
+  const rows=await pool.query("SELECT c.legal_name,c.mc_number,c.dot_number,c.phone,c.email,c.city,c.state,c.street_address,c.postal_code,c.equipment,c.equipment_verified_at,c.authority_start_date,(CURRENT_DATE-c.authority_start_date) AS mc_age_days,c.operating_status,c.company_officer_1,c.company_officer_2,c.total_drivers,c.truck_units,CASE WHEN ls.id IS NULL THEN 'Not Called' ELSE ls.status END AS lead_status FROM carriers c LEFT JOIN carrier_lead_status ls ON ls.carrier_id=c.id AND ls.user_id=$3 WHERE c.source_updated_at >= $1 AND UPPER(c.state)=$2 AND UPPER(COALESCE(c.operating_status,''))='ACTIVE' AND c.general_freight=TRUE AND c.duplicate_of_id IS NULL ORDER BY c.source_updated_at DESC,c.mc_number ASC",[job.started_at,job.scan_state,q.session.user.id]);
   const columns=[['Company','legal_name'],['MC Number','mc_number'],['DOT Number','dot_number'],['Phone','phone'],['Email','email'],['City','city'],['State','state'],['Address','street_address'],['ZIP','postal_code'],['Truck Type','equipment'],['MC Age (Days)','mc_age_days'],['Authority Status','operating_status'],['Call Status','lead_status'],['Owner / Officer 1','company_officer_1'],['Owner / Officer 2','company_officer_2'],['Drivers','total_drivers'],['Truck Units','truck_units']];
   const value=(row,key)=>key==='equipment'&&!row.equipment_verified_at?'Not Verified':row[key];
   const safeValue=v=>{let x=String(v??''),trimmed=x.trim();if(trimmed&&'=+-@'.includes(trimmed.charAt(0)))x="'"+x;return x;};
@@ -645,24 +645,7 @@ app.get('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
  const r=await pool.query("SELECT id,state,scan_mode,status,stage,started_at,finished_at,result,error FROM fmcsa_scan_jobs WHERE user_id=$1 ORDER BY started_at DESC,id DESC LIMIT 30",[q.session.user.id]);
  s.json({scans:r.rows});
 }));
-app.post('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
- const state=String(q.body?.state||'').trim().toUpperCase();
- const requestedMode=String(q.body?.mode||'');const mode=(requestedMode==='today'||requestedMode==='last-5-months'||requestedMode==='five-plus-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(requestedMode)&&Number(requestedMode.split('-')[1])<Number(requestedMode.split('-')[2]))?requestedMode:'last-5-months';
- if(!US_STATE_CODES.has(state))return s.status(400).json({error:'Select exactly one valid US State.'});
- try{
-  const prior=await pool.query("SELECT id,status FROM fmcsa_scan_jobs WHERE user_id=$1 AND status IN ('queued','running','stopping') ORDER BY id DESC LIMIT 1",[q.session.user.id]);
-  if(prior.rowCount&&String(prior.rows[0].status).toLowerCase()==='stopping'&&!memberFmcsaScanWorkers.has(Number(prior.rows[0].id))){
-   await pool.query("UPDATE fmcsa_scan_jobs SET status='stopped',stage='Previous Stop request recovered. The old scan worker is no longer active; you can start a new scan.',finished_at=NOW() WHERE id=$1 AND user_id=$2 AND status='stopping'",[prior.rows[0].id,q.session.user.id]);
-  }
-  const r=await pool.query("INSERT INTO fmcsa_scan_jobs(user_id,state,scan_mode,status,stage) VALUES($1,$2,$3,'queued','Your personal scanner is queued.') RETURNING id,state,scan_mode,status,stage,started_at,finished_at,result,error",[q.session.user.id,state,mode]);
-  const job=r.rows[0];
-  s.status(202).json({job});
-  setImmediate(()=>processMemberFmcsaScan(job.id,state,mode).catch(e=>console.error('Could not run member scan '+job.id+':',e)));
- }catch(e){
-  if(e.code==='23505')return s.status(409).json({error:'Your account already has a scan queued or running. Stop it or wait for it to finish.'});
-  throw e;
- }
-}));
+app.post('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>s.status(410).json({error:'Personal FMCSA scans are disabled. Use the Admin shared State scanner; all team members can view its results.'}));
 app.get('/api/my/fmcsa-scans/:id',(q,s)=>auth(q,s,async()=>{
  const id=Number(q.params.id);
  if(!Number.isSafeInteger(id)||id<1)return s.status(400).json({error:'Invalid scan ID.'});
@@ -733,7 +716,7 @@ app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,async()=>{if(q.sessio
 
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const requestedState=String(q.body?.state||'').trim().toUpperCase();
- const requestedMode=q.body?.mode==='today'?'today':q.body?.mode==='all-active'?'all-active':'last-5-months';
+ const requestedMode=['today','last-5-months','five-plus-months','all-active'].includes(String(q.body?.mode||''))?String(q.body.mode):'last-5-months';
  if(!US_STATE_CODES.has(requestedState))return s.status(400).json({error:'Select exactly one valid US state. All-state scans are disabled.'});
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error,scan_state,scan_mode) VALUES(1,'running','Starting FMCSA scan...',NOW(),NULL,NULL,NULL,$1,$2) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting FMCSA scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL,scan_state=EXCLUDED.scan_state,scan_mode=EXCLUDED.scan_mode WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id",[requestedState,requestedMode]);
  if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'running',stage:'Scan already running.'});}
