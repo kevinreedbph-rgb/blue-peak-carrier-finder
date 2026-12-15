@@ -127,7 +127,32 @@ async function downloadDatabaseBackup(){if(currentUserRole!=='admin')return aler
 async function api(p,o={}){let r=await fetch('/api'+p,{credentials:'same-origin',headers:{'Content-Type':'application/json'},...o,cache:'no-store'}),raw=await r.text(),d={};try{d=raw?JSON.parse(raw):{}}catch(e){d={error:'Server returned a non-JSON response',detail:raw.slice(0,300)}}if(!r.ok)throw Error(d.detail?(d.error||'Request failed')+': '+d.detail:(d.error||('HTTP '+r.status)));return d}
 function esc(x){return String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function submitWorkspaceLogin(){const msg=document.getElementById('msg');try{await api('/login',{method:'POST',body:JSON.stringify({email:document.getElementById('email').value,password:document.getElementById('password').value})});const session=await api('/me');show(session.user)}catch(e){msg.textContent=e.message}}
-function show(u){currentUserRole=String(u.role||'member').trim().toLowerCase();currentUserEmail=String(u.email||'').trim().toLowerCase();const isAdmin=currentUserRole==='admin'||currentUserEmail==='kevin.reed.bph@gmail.com';if(isAdmin)currentUserRole='admin';document.getElementById('loginBox').classList.add('hidden');['paymentFront','platform','overviewHeading','overviewFeatures','pricing','access'].forEach(id=>document.getElementById(id)?.classList.add('hidden'));document.getElementById('app').classList.remove('hidden');showWorkspacePage('dashboardHome');if(isAdmin){document.getElementById('assignmentPanel').classList.remove('hidden');document.getElementById('performancePanel').classList.remove('hidden');document.getElementById('assignmentNav').classList.remove('hidden');document.getElementById('performanceNav').classList.remove('hidden');document.getElementById('admin').classList.remove('hidden');document.getElementById('adminNav').classList.remove('hidden');document.getElementById('adminFullActiveImportButton').classList.remove('hidden');document.getElementById('adminCheckFullActiveImportButton').classList.remove('hidden');document.getElementById('adminFullActiveImportNote').classList.remove('hidden')}if(isAdmin){document.getElementById('adminScannerControls').classList.remove('hidden');document.getElementById('teamMemberScannerNotice').classList.add('hidden')}else{document.getElementById('adminScannerControls').classList.add('hidden');document.getElementById('teamMemberScannerNotice').classList.remove('hidden')}document.getElementById('teamScannerResults').classList.remove('hidden');loadFollowups();loadMyAssignments();if(isAdmin){loadAssignments();loadPerformance();checkFullActiveDatabaseImport()}window.scrollTo(0,0)}
+function show(u){
+ currentUserRole=String(u?.role||'member').trim().toLowerCase();
+ currentUserEmail=String(u?.email||'').trim().toLowerCase();
+ const isAdmin=currentUserRole==='admin'||currentUserEmail==='kevin.reed.bph@gmail.com';
+ if(isAdmin)currentUserRole='admin';
+ const reveal=id=>document.getElementById(id)?.classList.remove('hidden');
+ const conceal=id=>document.getElementById(id)?.classList.add('hidden');
+ conceal('loginBox');
+ ['paymentFront','platform','overviewHeading','overviewFeatures','pricing','access'].forEach(conceal);
+ reveal('app');
+ showWorkspacePage('dashboardHome');
+ if(isAdmin){
+  ['assignmentPanel','performancePanel','assignmentNav','performanceNav','admin','adminNav','adminFullActiveImportButton','adminCheckFullActiveImportButton','adminFullActiveImportNote','adminScannerControls'].forEach(reveal);
+  conceal('teamMemberScannerNotice');
+  if(typeof loadAssignments==='function')loadAssignments();
+  if(typeof loadPerformance==='function')loadPerformance();
+  if(typeof checkFullActiveDatabaseImport==='function')checkFullActiveDatabaseImport();
+ }else{
+  ['adminScannerControls','admin','adminNav','assignmentNav','performanceNav'].forEach(conceal);
+  reveal('teamMemberScannerNotice');
+ }
+ reveal('teamScannerResults');
+ if(typeof loadFollowups==='function')loadFollowups();
+ if(typeof loadMyAssignments==='function')loadMyAssignments();
+ window.scrollTo(0,0);
+}
 function showWorkspacePage(id){const ids=['paymentApp','teamScannerPanel','myAssignedPanel','duplicatePanel','followupPanel','assignmentPanel','performancePanel','carrierSearchPanel','copiedCarrierPanel','admin'];ids.forEach(x=>{const el=document.getElementById(x);if(el)el.classList.toggle('active',x===id)});document.querySelectorAll('.dash-nav [data-page]').forEach(b=>b.setAttribute('aria-current',b.dataset.page===id?'page':'false'));const home=id==='dashboardHome';document.querySelector('.dash-hero').classList.toggle('hidden',!home);document.querySelector('.dash-stats').classList.toggle('hidden',!home);document.querySelector('.dash-section-title').classList.toggle('hidden',!home);if(id==='teamScannerPanel')startScannerResultsPolling();else stopScannerResultsPolling();window.scrollTo(0,0)}
 function openDailyLeads(){document.getElementById('age').value='last-2-days';document.getElementById('leadStatus').value='new';document.getElementById('state').value='';carrierOffset=0;showWorkspacePage('carrierSearchPanel');document.getElementById('feedStatus').textContent='Daily New Leads · all states · not called';search()}
 async function logout(){await api('/logout',{method:'POST'});location.reload()}
