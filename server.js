@@ -270,8 +270,13 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     const retryLimitText=String(maxAttempts),tokenHint=hasAppToken?'':' Add a valid SOCRATA_APP_TOKEN in Railway Variables for a dedicated Socrata request pool.';
     await updateFmcsaSyncJob('running','FMCSA rate limit (HTTP '+status+') for dataset '+dataset+'. Scanner is pausing '+Math.ceil(waitMs/1000)+' seconds, then will retry '+(attempt+1)+' of '+retryLimitText+'.'+tokenHint,null,null);
     console.warn('FMCSA HTTP '+status+' for '+dataset+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/'+maxAttempts+').');
+    // Apply the upstream cooldown globally BEFORE this worker sleeps. All
+    // personal and admin scans share this process and must honor Retry-After;
+    // otherwise another worker can keep hitting the same blocked Socrata IP.
+    if(status===429){
+     socrataNextRequestAt=Math.max(socrataNextRequestAt,Date.now()+waitMs);
+    }
     await new Promise(resolve=>setTimeout(resolve,waitMs));
-    if(status===429)socrataNextRequestAt=Math.max(socrataNextRequestAt,Date.now()+socrataAdaptiveGapMs);
    }catch(e){
     if(e.code==='FMCSA_SCAN_STOPPED')throw e;
     if(lastError===e)throw e;
