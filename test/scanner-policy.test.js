@@ -47,6 +47,18 @@ test('the four-to-six month scan applies the small-fleet rule only through five 
   assert.equal(isTruckCountEligibleForScan('age-6-8', '2026-06-01', 10, now), true);
 });
 
+test('all requested month bands accept their mode and apply truck rules only through five months', () => {
+  const now = new Date('2026-12-15T12:00:00Z');
+  assert.equal(isTruckCountEligibleForScan('age-2-4', '2026-09-15', 2, now), true);
+  assert.equal(isTruckCountEligibleForScan('age-2-4', '2026-09-15', 3, now), false);
+  assert.equal(isTruckCountEligibleForScan('age-4-6', '2026-07-15', 1, now), true);
+  assert.equal(isTruckCountEligibleForScan('age-4-6', '2026-07-15', 3, now), false);
+  assert.equal(isTruckCountEligibleForScan('age-4-6', '2026-06-15', 18, now), true);
+  assert.equal(isTruckCountEligibleForScan('age-6-8', '2026-05-15', 18, now), true);
+  assert.equal(isTruckCountEligibleForScan('age-8-10', '2026-03-15', 18, now), true);
+  assert.equal(isTruckCountEligibleForScan('age-10-12', '2026-01-15', 18, now), true);
+});
+
 test('five-plus and older month ranges have no truck-count restriction', () => {
   const now = new Date('2026-12-15T12:00:00Z');
   assert.equal(isTruckCountEligibleForScan('five-plus-months', '2020-01-01', 18, now), true);
