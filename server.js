@@ -202,7 +202,8 @@ function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{
 // immediately re-download pages that were already fetched successfully.
 const socrataPageCache=new Map();
 let socrataNextRequestAt=0;
-let socrataAdaptiveGapMs=5000,socrataSuccessStreak=0;
+// Start conservatively to reduce HTTP 429 responses from the public Socrata API.
+let socrataAdaptiveGapMs=15000,socrataSuccessStreak=0;
 let socrataRequestQueue=Promise.resolve();
 async function waitForSocrataSlot(){
  let release;
@@ -251,7 +252,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
      if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
      await cacheSocrataPage(cacheKey,dataset,rows);
      socrataSuccessStreak++;
-     if(socrataSuccessStreak>=10){socrataAdaptiveGapMs=Math.max(5000,socrataAdaptiveGapMs-1000);socrataSuccessStreak=0;}
+     if(socrataSuccessStreak>=20){socrataAdaptiveGapMs=Math.max(10000,socrataAdaptiveGapMs-1000);socrataSuccessStreak=0;}
      completed=true;
      break;
     }
@@ -261,7 +262,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     if(status===429)lastError.code='FMCSA_RATE_LIMITED';
     if(![429,500,502,503,504].includes(status))throw lastError;
     let waitMs=status===429?Math.min(900000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
-    if(status===429){socrataAdaptiveGapMs=Math.min(30000,Math.max(10000,socrataAdaptiveGapMs+5000));socrataSuccessStreak=0;}
+    if(status===429){socrataAdaptiveGapMs=Math.min(120000,Math.max(15000,socrataAdaptiveGapMs+15000));socrataSuccessStreak=0;}
     if(retryHeader){const seconds=Number(retryHeader),retryDate=Date.parse(retryHeader);if(Number.isFinite(seconds)&&seconds>=0)waitMs=Math.max(waitMs,seconds*1000);else if(Number.isFinite(retryDate))waitMs=Math.max(waitMs,retryDate-Date.now());}
     waitMs=Math.max(1000,Math.min(3600000,waitMs));
     if(!retryHeader)waitMs=Math.round(waitMs*(0.9+Math.random()*0.2));
