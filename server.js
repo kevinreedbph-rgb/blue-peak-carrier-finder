@@ -195,6 +195,8 @@ async function assertFmcsaNotStopping(){
 }
 function normalizeDotNumber(value){const digits=String(value??'').replace(/\D/g,'');return digits||null;}
 function normalizeMcDocket(value){const m=String(value??'').trim().toUpperCase().match(/MC[\s-]*0*(\d+)/);return m?'MC'+m[1]:null;}
+function fmcsaUtcMonthsAgo(months){const now=new Date(),target=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-months,1)),lastDay=new Date(Date.UTC(target.getUTCFullYear(),target.getUTCMonth()+1,0)).getUTCDate();target.setUTCDate(Math.min(now.getUTCDate(),lastDay));return target.toISOString().slice(0,10);}
+function authorityGrantMatchesMode(grantDay,mode,todayUtc){const match=/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.exec(String(mode||''));if(!match)return true;const younger=Number(match[1]),older=Number(match[2]);if(younger>=older)return false;return grantDay<=fmcsaUtcMonthsAgo(younger)&&grantDay>fmcsaUtcMonthsAgo(older)&&grantDay<=todayUtc;}
 function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{8}$/.test(v))return v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);if(/^\d{4}-\d{2}-\d{2}/.test(v))return v.slice(0,10);const d=new Date(v);return Number.isNaN(d.getTime())?null:d.toISOString().slice(0,10);}
 // Keep a small, short-lived page cache so restarting the same scan does not
 // immediately re-download pages that were already fetched successfully.
@@ -288,7 +290,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
 }
 async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
  const selectedState=String(stateCode||'').trim().toUpperCase();
- const mode=scanMode==='today'?'today':scanMode==='all-active'?'all-active':'last-5-months';
+ const mode=(scanMode==='today'||scanMode==='all-active'||scanMode==='last-5-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(String(scanMode||'')))?scanMode:'last-5-months';
  if(!US_STATE_CODES.has(selectedState))throw Error('A valid single US state is required. All-state scans are disabled.');
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
@@ -430,6 +432,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
     if(mode==='today'&&(!grantDay||grantDay!==todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED'))continue;
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
     if(mode==='last-5-months'&&(!grantDay||grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
+    if(/^age-/.test(mode)&&(!grantDay||!authorityGrantMatchesMode(grantDay,mode,todayUtc)))continue;
     seenMcNumbers.add(a.mc);
     if(mode==='today')todayVerifiedMcNumbers.add(a.mc);
     batch.push([a.mc,dot,x.legal_name||null,'ACTIVE',x.phy_state||selectedState,x.phy_city||null,x.phone||null,x.email_address||null,null,originalGrantDate,x.company_officer_1||null,x.company_officer_2||null,x.total_drivers?Number(x.total_drivers):null,(x.truck_units!==undefined&&x.truck_units!==null&&String(x.truck_units).trim()!==''?Number(x.truck_units):null),true,x.phy_street||null,x.phy_zip||null]);
@@ -624,7 +627,7 @@ app.get('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
 }));
 app.post('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
  const state=String(q.body?.state||'').trim().toUpperCase();
- const mode=q.body?.mode==='today'?'today':q.body?.mode==='all-active'?'all-active':'last-5-months';
+ const requestedMode=String(q.body?.mode||'');const mode=(requestedMode==='today'||requestedMode==='last-5-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(requestedMode)&&Number(requestedMode.split('-')[1])<Number(requestedMode.split('-')[2]))?requestedMode:'last-5-months';
  if(!US_STATE_CODES.has(state))return s.status(400).json({error:'Select exactly one valid US State.'});
  try{
   const r=await pool.query("INSERT INTO fmcsa_scan_jobs(user_id,state,scan_mode,status,stage) VALUES($1,$2,$3,'queued','Your personal scanner is queued.') RETURNING id,state,scan_mode,status,stage,started_at,finished_at,result,error",[q.session.user.id,state,mode]);
