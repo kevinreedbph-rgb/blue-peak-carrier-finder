@@ -204,7 +204,7 @@ function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{
 const socrataPageCache=new Map();
 let socrataNextRequestAt=0;
 // Start conservatively to reduce HTTP 429 responses from the public Socrata API.
-let socrataAdaptiveGapMs=5000,socrataSuccessStreak=0;
+let socrataAdaptiveGapMs=10000,socrataSuccessStreak=0;
 let socrataRequestQueue=Promise.resolve();
 async function waitForSocrataSlot(){
  let release;
@@ -253,7 +253,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
      if(!Array.isArray(rows))throw Error('Unexpected FMCSA response for '+dataset);
      await cacheSocrataPage(cacheKey,dataset,rows);
      socrataSuccessStreak++;
-     if(socrataSuccessStreak>=20){socrataAdaptiveGapMs=Math.max(5000,socrataAdaptiveGapMs-1000);socrataSuccessStreak=0;}
+     if(socrataSuccessStreak>=20){socrataAdaptiveGapMs=Math.max(10000,socrataAdaptiveGapMs-1000);socrataSuccessStreak=0;}
      completed=true;
      break;
     }
@@ -269,7 +269,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     if(!retryHeader)waitMs=Math.round(waitMs*(0.9+Math.random()*0.2));
     const retryLimitText=String(maxAttempts),tokenHint=hasAppToken?'':' Add a valid SOCRATA_APP_TOKEN in Railway Variables for a dedicated Socrata request pool.';
     await updateFmcsaSyncJob('running','FMCSA rate limit (HTTP '+status+') for dataset '+dataset+'. Scanner is pausing '+Math.ceil(waitMs/1000)+' seconds, then will retry '+(attempt+1)+' of '+retryLimitText+'.'+tokenHint,null,null);
-    console.warn('FMCSA HTTP '+status+' for '+dataset+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/'+maxAttempts+').');
+    console.warn('FMCSA HTTP '+status+' for '+dataset+'; Socrata request ID '+(response.headers.get('X-Socrata-RequestId')||'unavailable')+'; app token configured '+(hasAppToken?'yes':'no')+'; response '+String(detail||'').slice(0,250)+'; retrying in '+waitMs+'ms (attempt '+(attempt+1)+'/'+maxAttempts+').');
     // Apply the upstream cooldown globally BEFORE this worker sleeps. All
     // personal and admin scans share this process and must honor Retry-After;
     // otherwise another worker can keep hitting the same blocked Socrata IP.
@@ -316,7 +316,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
   // Current authority status and grant history are read from FMCSA's modern Motus datasets:
   // Motus Carrier - All With History (inys-ebih) and Motus AuthHist - All With History (yu5v-wbh6).
   const censusByDot=new Map();
-  const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND upper(phy_state) = '"+selectedState+"'";
+  const censusWhere="status_code = 'A' AND crgo_genfreight = 'X' AND phy_state = '"+selectedState+"'";
   await updateFmcsaSyncJob('running','Step 1/3: Loading eligible active general-freight carriers in '+selectedState+' only...',null,null);
   console.log('FMCSA: loading eligible Census rows for '+selectedState+'.');
   await socrataEach(FMCSA.census,censusWhere,
@@ -334,7 +334,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
    return {ok:true,state:selectedState,imported:0,censusRows,matchedCensusRows:0,authorityRows:0,historyRows:0,historyDateRows:0,note:'No eligible Census rows were returned; existing records were left untouched.'};
   }
   const chunks=(items,size)=>{const out=[];for(let i=0;i<items.length;i+=size)out.push(items.slice(i,i+size));return out;};
-  const dotChunks=chunks(Array.from(censusByDot.keys()),500),authByDot=new Map();
+  const dotChunks=chunks(Array.from(censusByDot.keys()),1000),authByDot=new Map();
   await updateFmcsaSyncJob('running','Step 2/3: Checking MC property-authority dockets for '+selectedState+' DOT numbers...',null,null);
   for(let i=0;i<dotChunks.length;i++){
    const quotedDots=dotChunks[i].map(x=>"'"+x+"'").join(',');
@@ -360,7 +360,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
   // rather than allowing a pending secondary docket to downgrade an active MC.
   const docketSet=new Set();
   for(const arr of authByDot.values())for(const a of arr)docketSet.add(a.docket);
-  const docketChunks=chunks(Array.from(docketSet),500),startByDocket=new Map(),latestHistoryByDocket=new Map();
+  const docketChunks=chunks(Array.from(docketSet),1000),startByDocket=new Map(),latestHistoryByDocket=new Map();
   await updateFmcsaSyncJob('running','Step 3/3: Resolving latest authority status and original Granted dates for '+selectedState+'...',null,null);
   for(let i=0;i<docketChunks.length;i++){
    const quotedDockets=docketChunks[i].map(x=>"'"+x.replace(/'/g,"''")+"'").join(',');
