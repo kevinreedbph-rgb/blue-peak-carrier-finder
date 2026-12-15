@@ -168,6 +168,7 @@ app.post('/api/admin/import-csv',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{const c
 const US_STATE_CODES=new Set('AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'.split(' '));
 const FMCSA={census:'az4n-8mr2',authority:'inys-ebih',history:'yu5v-wbh6'};
 let activeFmcsaAbortController=null,activeFmcsaScanJobId=null;
+const memberFmcsaScanWorkers=new Set();
 function fmcsaStoppedError(){const e=Error('FMCSA scan stopped by administrator.');e.code='FMCSA_SCAN_STOPPED';return e;}
 const fmcsaResponseControls=new WeakMap();
 async function fmcsaFetch(url){
@@ -187,7 +188,7 @@ async function assertFmcsaNotStopping(){
  if(activeFmcsaAbortController?.signal.aborted)throw fmcsaStoppedError();
  if(activeFmcsaScanJobId){
   const r=await pool.query("SELECT status FROM fmcsa_scan_jobs WHERE id=$1",[activeFmcsaScanJobId]);
-  if(!r.rowCount||r.rows[0].status==='stopping'){const e=Error('This member scan was stopped.');e.code='FMCSA_SCAN_STOPPED';throw e;}
+  if(!r.rowCount||['stopping','stopped','completed','failed'].includes(String(r.rows[0].status||'').toLowerCase())){const e=Error('This member scan is no longer active.');e.code='FMCSA_SCAN_STOPPED';throw e;}
   return;
  }
  const r=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
@@ -502,7 +503,7 @@ async function scheduledScan(){
 async function updateFmcsaSyncJob(status,stage,result,error,scanJobId=activeFmcsaScanJobId){
  const resultJson=result?JSON.stringify(result):null;
  if(scanJobId){
-  await pool.query("UPDATE fmcsa_scan_jobs SET status=CASE WHEN fmcsa_scan_jobs.status='stopping' AND $1='running' THEN 'stopping' ELSE $1 END,stage=CASE WHEN fmcsa_scan_jobs.status='stopping' AND $1='running' THEN fmcsa_scan_jobs.stage ELSE $2 END,finished_at=CASE WHEN $1 IN ('completed','failed','stopped') THEN NOW() ELSE fmcsa_scan_jobs.finished_at END,result=COALESCE($3::jsonb,fmcsa_scan_jobs.result),error=$4 WHERE id=$5",
+  await pool.query("UPDATE fmcsa_scan_jobs SET status=CASE WHEN fmcsa_scan_jobs.status IN ('stopping','stopped','completed','failed') AND $1='running' THEN fmcsa_scan_jobs.status ELSE $1 END,stage=CASE WHEN fmcsa_scan_jobs.status IN ('stopping','stopped','completed','failed') AND $1='running' THEN fmcsa_scan_jobs.stage ELSE $2 END,finished_at=CASE WHEN $1 IN ('completed','failed','stopped') THEN NOW() ELSE fmcsa_scan_jobs.finished_at END,result=COALESCE($3::jsonb,fmcsa_scan_jobs.result),error=$4 WHERE id=$5",
    [status,stage||null,resultJson,error||null,scanJobId]);
   return;
  }
@@ -594,33 +595,36 @@ app.get('/api/fmcsa-sync/results/export',(q,s)=>auth(q,s,async()=>{
 
 
 async function processMemberFmcsaScan(scanJobId,state,mode){
- for(;;){
-  const current=await pool.query("SELECT status FROM fmcsa_scan_jobs WHERE id=$1",[scanJobId]);
-  if(!current.rowCount)return;
-  if(current.rows[0].status==='stopping'){
-   await updateFmcsaSyncJob('stopped','This member scan was stopped before completion.',null,null,scanJobId);
-   return;
-  }
-  if(['completed','failed','stopped'].includes(current.rows[0].status))return;
-  try{
-   const result=await runFmcsaSync(state,mode,scanJobId);
-   if(result.skipped){
-    await pool.query("UPDATE fmcsa_scan_jobs SET status='queued',stage='Waiting for the FMCSA scan worker to become available. Your scan and results are kept separate.' WHERE id=$1 AND status<>'stopping'",[scanJobId]);
-    await new Promise(resolve=>setTimeout(resolve,5000));
-    continue;
+ memberFmcsaScanWorkers.add(Number(scanJobId));
+ try{
+  for(;;){
+   const current=await pool.query("SELECT status FROM fmcsa_scan_jobs WHERE id=$1",[scanJobId]);
+   if(!current.rowCount)return;
+   if(current.rows[0].status==='stopping'){
+    await updateFmcsaSyncJob('stopped','This member scan was stopped before completion.',null,null,scanJobId);
+    return;
    }
-   await updateFmcsaSyncJob('completed','Your '+mode+' scan completed for '+state+'.',result,null,scanJobId);
-   return;
-  }catch(e){
-   if(e.code==='FMCSA_SCAN_STOPPED'){
-    await updateFmcsaSyncJob('stopped','Your scan was stopped. Any already verified records remain saved.',null,null,scanJobId);
-   }else{
-    console.error('Member FMCSA scan '+scanJobId+' failed:',e);
-    await updateFmcsaSyncJob('failed','Your scanner failed for '+state+'.',null,e.message,scanJobId);
+   if(['completed','failed','stopped'].includes(current.rows[0].status))return;
+   try{
+    const result=await runFmcsaSync(state,mode,scanJobId);
+    if(result.skipped){
+     await pool.query("UPDATE fmcsa_scan_jobs SET status='queued',stage='Waiting for the FMCSA scan worker to become available. Your scan and results are kept separate.' WHERE id=$1 AND status NOT IN ('stopping','stopped','completed','failed')",[scanJobId]);
+     await new Promise(resolve=>setTimeout(resolve,5000));
+     continue;
+    }
+    await updateFmcsaSyncJob('completed','Your '+mode+' scan completed for '+state+'.',result,null,scanJobId);
+    return;
+   }catch(e){
+    if(e.code==='FMCSA_SCAN_STOPPED'){
+     await updateFmcsaSyncJob('stopped','Your scan was stopped. Any already verified records remain saved.',null,null,scanJobId);
+    }else{
+     console.error('Member FMCSA scan '+scanJobId+' failed:',e);
+     await updateFmcsaSyncJob('failed','Your scanner failed for '+state+'.',null,e.message,scanJobId);
+    }
+    return;
    }
-   return;
   }
- }
+ }finally{memberFmcsaScanWorkers.delete(Number(scanJobId))}
 }
 app.get('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
  const r=await pool.query("SELECT id,state,scan_mode,status,stage,started_at,finished_at,result,error FROM fmcsa_scan_jobs WHERE user_id=$1 ORDER BY started_at DESC,id DESC LIMIT 30",[q.session.user.id]);
@@ -631,6 +635,10 @@ app.post('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
  const requestedMode=String(q.body?.mode||'');const mode=(requestedMode==='today'||requestedMode==='last-5-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(requestedMode)&&Number(requestedMode.split('-')[1])<Number(requestedMode.split('-')[2]))?requestedMode:'last-5-months';
  if(!US_STATE_CODES.has(state))return s.status(400).json({error:'Select exactly one valid US State.'});
  try{
+  const prior=await pool.query("SELECT id,status FROM fmcsa_scan_jobs WHERE user_id=$1 AND status IN ('queued','running','stopping') ORDER BY id DESC LIMIT 1",[q.session.user.id]);
+  if(prior.rowCount&&String(prior.rows[0].status).toLowerCase()==='stopping'&&!memberFmcsaScanWorkers.has(Number(prior.rows[0].id))){
+   await pool.query("UPDATE fmcsa_scan_jobs SET status='stopped',stage='Previous Stop request recovered. The old scan worker is no longer active; you can start a new scan.',finished_at=NOW() WHERE id=$1 AND user_id=$2 AND status='stopping'",[prior.rows[0].id,q.session.user.id]);
+  }
   const r=await pool.query("INSERT INTO fmcsa_scan_jobs(user_id,state,scan_mode,status,stage) VALUES($1,$2,$3,'queued','Your personal scanner is queued.') RETURNING id,state,scan_mode,status,stage,started_at,finished_at,result,error",[q.session.user.id,state,mode]);
   const job=r.rows[0];
   s.status(202).json({job});
