@@ -2,7 +2,7 @@
 
 const SUPPORTED_FMCSA_SCAN_MODES = new Set([
   'today', 'last-5-months', 'five-plus-months', 'all-active',
-  'age-1-2', 'age-2-4', 'age-4-6', 'age-6-8', 'age-8-10', 'age-10-12'
+  'age-1-2', 'age-2-4', 'age-4-6', 'age-5-6', 'age-6-7', 'age-7-8', 'age-8-9', 'age-9-10', 'age-10-11', 'age-11-12', 'age-12-13', 'age-6-8', 'age-8-10', 'age-10-12', 'older-12'
 ]);
 
 function normalizeFmcsaScanMode(mode) {
@@ -27,7 +27,7 @@ function isAtLeastFiveMonthsOld(grantDate, now = new Date()) {
 function isTruckCountEligibleForScan(mode, grantDate, truckUnits, now = new Date()) {
   const scanMode = String(mode || '');
   const restrictedByAge = scanMode === 'today' || scanMode === 'last-5-months' ||
-    (/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(scanMode) &&
+    (/^age-(1|2|4|5|6|7|8|9|10|11|12)-(2|4|6|7|8|9|10|11|12|13)$/.test(scanMode) &&
       typeof grantDate === 'string' && grantDate >= getFiveMonthCutoffDate(now));
   if (!restrictedByAge) return true;
   return Number.isInteger(Number(truckUnits)) && [1, 2].includes(Number(truckUnits));

@@ -199,7 +199,7 @@ async function assertFmcsaNotStopping(){
 function normalizeDotNumber(value){const digits=String(value??'').replace(/\D/g,'');return digits||null;}
 function normalizeMcDocket(value){const m=String(value??'').trim().toUpperCase().match(/MC[\s-]*0*(\d+)/);return m?'MC'+m[1]:null;}
 function fmcsaUtcMonthsAgo(months){const now=new Date(),target=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-months,1)),lastDay=new Date(Date.UTC(target.getUTCFullYear(),target.getUTCMonth()+1,0)).getUTCDate();target.setUTCDate(Math.min(now.getUTCDate(),lastDay));return target.toISOString().slice(0,10);}
-function authorityGrantMatchesMode(grantDay,mode,todayUtc){const match=/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.exec(String(mode||''));if(!match)return true;const younger=Number(match[1]),older=Number(match[2]);if(younger>=older)return false;return grantDay<=fmcsaUtcMonthsAgo(younger)&&grantDay>fmcsaUtcMonthsAgo(older)&&grantDay<=todayUtc;}
+function authorityGrantMatchesMode(grantDay,mode,todayUtc){const match=/^age-(1|2|4|5|6|7|8|9|10|11|12)-(2|4|6|7|8|9|10|11|12|13)$/.exec(String(mode||''));if(!match)return true;const younger=Number(match[1]),older=Number(match[2]);if(younger>=older)return false;return grantDay<=fmcsaUtcMonthsAgo(younger)&&grantDay>fmcsaUtcMonthsAgo(older)&&grantDay<=todayUtc;}
 function normalizeAuthorityDate(value){const v=String(value??'').trim();if(/^\d{8}$/.test(v))return v.slice(0,4)+'-'+v.slice(4,6)+'-'+v.slice(6,8);if(/^\d{4}-\d{2}-\d{2}/.test(v))return v.slice(0,10);const d=new Date(v);return Number.isNaN(d.getTime())?null:d.toISOString().slice(0,10);}
 // Keep a small, short-lived page cache so restarting the same scan does not
 // immediately re-download pages that were already fetched successfully.
@@ -312,7 +312,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
 }
 async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
  const selectedState=String(stateCode||'').trim().toUpperCase();
- const mode=(scanMode==='today'||scanMode==='all-active'||scanMode==='last-5-months'||scanMode==='five-plus-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(String(scanMode||'')))?scanMode:'last-5-months';
+ const mode=(scanMode==='today'||scanMode==='all-active'||scanMode==='last-5-months'||scanMode==='five-plus-months'||scanMode==='older-12'||/^age-(1|2|4|5|6|7|8|9|10|11|12)-(2|4|6|7|8|9|10|11|12|13)$/.test(String(scanMode||'')))?scanMode:'last-5-months';
  if(!US_STATE_CODES.has(selectedState))throw Error('A valid single US state is required. All-state scans are disabled.');
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
@@ -456,6 +456,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
     if(mode==='last-5-months'&&(!grantDay||grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
     if(mode==='five-plus-months'&&(!grantDay||grantDay>=fiveMonthsAgo.toISOString().slice(0,10)))continue;
+    if(mode==='older-12'&&(!grantDay||grantDay>=fmcsaUtcMonthsAgo(12)))continue;
     if(/^age-/.test(mode)&&(!grantDay||!authorityGrantMatchesMode(grantDay,mode,todayUtc)))continue;
     // The 1–2 truck rule applies only to MCs up to and including five months old.
     // The 4–6 month scan straddles the cutoff, so only its 4–5 month portion is restricted.
