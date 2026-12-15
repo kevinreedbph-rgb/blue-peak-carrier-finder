@@ -565,8 +565,10 @@ app.get('/api/admin/fmcsa-sync/coverage',(q,s)=>auth(q,s,()=>admin(q,s,async()=>
 app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,async()=>{if(q.session.user?.role!=='admin')return s.status(403).json({error:'Admin access required.'});
  const controller=activeFmcsaAbortController;
  if(controller&&!controller.signal.aborted)controller.abort();
- const nextStatus=controller?'stopping':'stopped';
- const nextStage=controller?'Stop requested. Aborting the active FMCSA request; scan will finalize as STOPPED.':'Scan stopped. No active FMCSA request is running.';
+ // Keep the shared job in STOPPING until its worker acknowledges cancellation and
+ // releases the advisory lock. This also covers the tiny start-before-worker race.
+ const nextStatus='stopping';
+ const nextStage=controller?'Stop requested. Aborting the active FMCSA request/retry wait; scan will finalize as STOPPED.':'Stop requested. Waiting for the queued scanner worker to acknowledge cancellation.';
  const r=await pool.query("UPDATE fmcsa_sync_jobs SET status=$1,stage=$2,finished_at=CASE WHEN $1='stopped' THEN NOW() ELSE finished_at END,error=NULL WHERE id=1 AND status IN ('running','stopping') RETURNING status,stage",[nextStatus,nextStage]);
  if(!r.rowCount){const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'idle',stage:'No running scan.'});}
  s.json(r.rows[0]);
