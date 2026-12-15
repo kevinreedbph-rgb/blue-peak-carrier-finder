@@ -226,7 +226,7 @@ async function cacheSocrataPage(key,dataset,rows){
  await pool.query("DELETE FROM fmcsa_socrata_page_cache WHERE saved_at<NOW()-INTERVAL '24 hours'");
 }
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
- let offset=0,limit=50000;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?7:3;
+ let offset=0,limit=50000;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?12:3;
  for(;;){
   await assertFmcsaNotStopping();
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
@@ -262,7 +262,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     lastError=Error('FMCSA dataset '+dataset+' returned HTTP '+status+(detail?' — '+detail.slice(0,350):''));
     if(status===429)lastError.code='FMCSA_RATE_LIMITED';
     if(![429,500,502,503,504].includes(status))throw lastError;
-    let waitMs=status===429?Math.min(900000,30000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
+    let waitMs=status===429?Math.min(1800000,60000*Math.pow(2,attempt)):Math.min(30000,2000*Math.pow(2,attempt));
     if(status===429){socrataAdaptiveGapMs=Math.min(60000,Math.max(10000,socrataAdaptiveGapMs+10000));socrataSuccessStreak=0;}
     if(retryHeader){const seconds=Number(retryHeader),retryDate=Date.parse(retryHeader);if(Number.isFinite(seconds)&&seconds>=0)waitMs=Math.max(waitMs,seconds*1000);else if(Number.isFinite(retryDate))waitMs=Math.max(waitMs,retryDate-Date.now());}
     waitMs=Math.max(1000,Math.min(3600000,waitMs));
