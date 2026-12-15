@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld, getStatesToScan } = require('../scanner-policy');
+const { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld, isTruckCountEligibleForScan, getStatesToScan } = require('../scanner-policy');
 
 test('persistent Socrata 429 is classified as a rate limit', () => {
   assert.equal(isPersistentSocrataRateLimit({ code: 'FMCSA_RATE_LIMITED' }), true);
@@ -28,6 +28,30 @@ test('5+ month eligibility includes cutoff date and older grants only', () => {
   assert.equal(isAtLeastFiveMonthsOld('unknown', now), false);
 });
 
+
+test('daily and zero-to-five scans require one or two truck units', () => {
+  const now = new Date('2026-12-15T12:00:00Z');
+  assert.equal(isTruckCountEligibleForScan('today', '2026-12-15', 1, now), true);
+  assert.equal(isTruckCountEligibleForScan('today', '2026-12-15', 2, now), true);
+  assert.equal(isTruckCountEligibleForScan('today', '2026-12-15', 3, now), false);
+  assert.equal(isTruckCountEligibleForScan('today', '2026-12-15', null, now), false);
+  assert.equal(isTruckCountEligibleForScan('last-5-months', '2026-10-01', 1, now), true);
+  assert.equal(isTruckCountEligibleForScan('last-5-months', '2026-10-01', 4, now), false);
+});
+
+test('the four-to-six month scan applies the small-fleet rule only through five months', () => {
+  const now = new Date('2026-12-15T12:00:00Z');
+  assert.equal(isTruckCountEligibleForScan('age-4-6', '2026-07-15', 2, now), true);
+  assert.equal(isTruckCountEligibleForScan('age-4-6', '2026-07-15', 5, now), false);
+  assert.equal(isTruckCountEligibleForScan('age-4-6', '2026-07-14', 5, now), true);
+  assert.equal(isTruckCountEligibleForScan('age-6-8', '2026-06-01', 10, now), true);
+});
+
+test('five-plus and older month ranges have no truck-count restriction', () => {
+  const now = new Date('2026-12-15T12:00:00Z');
+  assert.equal(isTruckCountEligibleForScan('five-plus-months', '2020-01-01', 18, now), true);
+  assert.equal(isTruckCountEligibleForScan('age-8-10', '2026-03-01', 12, now), true);
+});
 
 test('resume skips only fully completed states from a partial 50-state import', () => {
   const states = ['AL', 'AK', 'AZ', 'AR'];
