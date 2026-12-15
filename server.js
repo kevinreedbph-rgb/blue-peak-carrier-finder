@@ -577,7 +577,7 @@ app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,async()=>{if(q.session.use
  if(controller&&!controller.signal.aborted)controller.abort();
  // If this process has no worker, prove the shared advisory lock is free before
  // finalizing an orphaned job. A live worker (including another replica) keeps STOPPING.
- let orphaned=false,lockClient=null;
+ let orphaned=false,lockClient=null,lockReleased=false;
  if(!controller){
   lockClient=await pool.connect();
   try{
@@ -585,10 +585,10 @@ app.post('/api/admin/fmcsa-sync/stop',(q,s)=>auth(q,s,async()=>{if(q.session.use
    orphaned=Boolean(guard.rows[0]?.locked);
    if(orphaned){
     const done=await pool.query("UPDATE fmcsa_sync_jobs SET status='stopped',stage='No active scanner worker found; stop finalized safely.',finished_at=NOW(),error=NULL WHERE id=1 AND status IN ('running','stopping') RETURNING status,stage");
-    if(done.rowCount){await lockClient.query("SELECT pg_advisory_unlock(74025126)");lockClient.release();return s.json(done.rows[0]);}
+    if(done.rowCount){await lockClient.query("SELECT pg_advisory_unlock(74025126)");lockClient.release();lockReleased=true;return s.json(done.rows[0]);}
     await lockClient.query("SELECT pg_advisory_unlock(74025126)");
    }
-  }finally{if(lockClient&&!lockClient.released)lockClient.release();}
+  }finally{if(lockClient&&!lockReleased)lockClient.release();}
  }
  const nextStage=controller?'Stop requested. Aborting the active FMCSA request/retry wait; scan will finalize as STOPPED.':'Stop requested. Waiting for the active scanner worker to acknowledge cancellation.';
  const r=await pool.query("UPDATE fmcsa_sync_jobs SET status='stopping',stage=$1,error=NULL WHERE id=1 AND status IN ('running','stopping') RETURNING status,stage",[nextStage]);
