@@ -297,7 +297,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
 }
 async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
  const selectedState=String(stateCode||'').trim().toUpperCase();
- const mode=(scanMode==='today'||scanMode==='all-active'||scanMode==='last-5-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(String(scanMode||'')))?scanMode:'last-5-months';
+ const mode=(scanMode==='today'||scanMode==='all-active'||scanMode==='last-5-months'||scanMode==='five-plus-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(String(scanMode||'')))?scanMode:'last-5-months';
  if(!US_STATE_CODES.has(selectedState))throw Error('A valid single US state is required. All-state scans are disabled.');
  const lockClient=await pool.connect();
  const lock=await lockClient.query("SELECT pg_try_advisory_lock(74025126) AS locked");
@@ -439,6 +439,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
     if(mode==='today'&&(!grantDay||grantDay!==todayUs||latest.latestDate!==grantDay||latest.latestReason!=='GRANTED'))continue;
     const nowUtc=new Date(),targetMonth=nowUtc.getUTCMonth()-5,targetYear=nowUtc.getUTCFullYear()+Math.floor(targetMonth/12),normalizedMonth=(targetMonth%12+12)%12,targetDay=Math.min(nowUtc.getUTCDate(),new Date(Date.UTC(targetYear,normalizedMonth+1,0)).getUTCDate()),fiveMonthsAgo=new Date(Date.UTC(targetYear,normalizedMonth,targetDay));
     if(mode==='last-5-months'&&(!grantDay||grantDay<fiveMonthsAgo.toISOString().slice(0,10)||grantDay>todayUtc))continue;
+    if(mode==='five-plus-months'&&(!grantDay||grantDay>fiveMonthsAgo.toISOString().slice(0,10)))continue;
     if(/^age-/.test(mode)&&(!grantDay||!authorityGrantMatchesMode(grantDay,mode,todayUtc)))continue;
     seenMcNumbers.add(a.mc);
     if(mode==='today')todayVerifiedMcNumbers.add(a.mc);
@@ -643,7 +644,7 @@ app.get('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
 }));
 app.post('/api/my/fmcsa-scans',(q,s)=>auth(q,s,async()=>{
  const state=String(q.body?.state||'').trim().toUpperCase();
- const requestedMode=String(q.body?.mode||'');const mode=(requestedMode==='today'||requestedMode==='last-5-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(requestedMode)&&Number(requestedMode.split('-')[1])<Number(requestedMode.split('-')[2]))?requestedMode:'last-5-months';
+ const requestedMode=String(q.body?.mode||'');const mode=(requestedMode==='today'||requestedMode==='last-5-months'||requestedMode==='five-plus-months'||/^age-(1|2|4|6|8|10)-(2|4|6|8|10|12)$/.test(requestedMode)&&Number(requestedMode.split('-')[1])<Number(requestedMode.split('-')[2]))?requestedMode:'last-5-months';
  if(!US_STATE_CODES.has(state))return s.status(400).json({error:'Select exactly one valid US State.'});
  try{
   const prior=await pool.query("SELECT id,status FROM fmcsa_scan_jobs WHERE user_id=$1 AND status IN ('queued','running','stopping') ORDER BY id DESC LIMIT 1",[q.session.user.id]);
