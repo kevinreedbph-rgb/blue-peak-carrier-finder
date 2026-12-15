@@ -1,5 +1,15 @@
 'use strict';
 
+const SUPPORTED_FMCSA_SCAN_MODES = new Set([
+  'today', 'last-5-months', 'five-plus-months', 'all-active',
+  'age-1-2', 'age-2-4', 'age-4-6', 'age-6-8', 'age-8-10', 'age-10-12'
+]);
+
+function normalizeFmcsaScanMode(mode) {
+  const value = String(mode || '');
+  return SUPPORTED_FMCSA_SCAN_MODES.has(value) ? value : 'last-5-months';
+}
+
 function getFiveMonthCutoffDate(now = new Date()) {
   const year = now.getUTCFullYear();
   const month = now.getUTCMonth() - 5;
@@ -34,4 +44,4 @@ function isPersistentSocrataRateLimit(error) {
   return Boolean(error && error.code === 'FMCSA_RATE_LIMITED');
 }
 
-module.exports = { isPersistentSocrataRateLimit, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld, isTruckCountEligibleForScan, getStatesToScan };
+module.exports = { isPersistentSocrataRateLimit, normalizeFmcsaScanMode, getFiveMonthCutoffDate, isAtLeastFiveMonthsOld, isTruckCountEligibleForScan, getStatesToScan };
