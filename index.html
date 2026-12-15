@@ -141,7 +141,7 @@ async function submitWorkspaceLogin(){const msg=document.getElementById('msg');t
 function show(u){
  currentUserRole=String(u?.role||'member').trim().toLowerCase();
  currentUserEmail=String(u?.email||'').trim().toLowerCase();
- const isAdmin=currentUserRole==='admin'||currentUserEmail==='kevin.reed.bph@gmail.com';
+ const isAdmin=currentUserRole==='admin'||currentUserEmail==='kevinreed.bph@gmail.com';
  if(isAdmin)currentUserRole='admin';
  const reveal=id=>document.getElementById(id)?.classList.remove('hidden');
  const conceal=id=>document.getElementById(id)?.classList.add('hidden');
