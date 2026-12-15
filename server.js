@@ -192,7 +192,7 @@ async function assertFmcsaNotStopping(){
   return;
  }
  const r=await pool.query("SELECT status FROM fmcsa_sync_jobs WHERE id=1");
- if(r.rows[0]?.status==='stopping'){const e=Error('FMCSA scan stopped by administrator.');e.code='FMCSA_SCAN_STOPPED';throw e;}
+ if(['stopping','stopped','completed','failed'].includes(String(r.rows[0]?.status||'').toLowerCase()))throw fmcsaStoppedError();
 }
 function normalizeDotNumber(value){const digits=String(value??'').replace(/\D/g,'');return digits||null;}
 function normalizeMcDocket(value){const m=String(value??'').trim().toUpperCase().match(/MC[\s-]*0*(\d+)/);return m?'MC'+m[1]:null;}
@@ -206,14 +206,27 @@ let socrataNextRequestAt=0;
 // Start conservatively to reduce HTTP 429 responses from the public Socrata API.
 let socrataAdaptiveGapMs=10000,socrataSuccessStreak=0;
 let socrataRequestQueue=Promise.resolve();
-async function waitForSocrataSlot(){
+function abortableDelay(ms,signal=activeFmcsaAbortController?.signal){
+ if(signal?.aborted)return Promise.reject(fmcsaStoppedError());
+ return new Promise((resolve,reject)=>{
+  let settled=false;
+  const finish=(fn,value)=>{if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',onAbort);fn(value);};
+  const onAbort=()=>finish(reject,fmcsaStoppedError());
+  const timer=setTimeout(()=>finish(resolve),Math.max(0,ms));
+  signal?.addEventListener('abort',onAbort,{once:true});
+  if(signal?.aborted)onAbort();
+ });
+}
+async function waitForSocrataSlot(signal=activeFmcsaAbortController?.signal){
  let release;
  const previous=socrataRequestQueue;
  socrataRequestQueue=new Promise(resolve=>{release=resolve;});
  await previous;
  try{
+  if(signal?.aborted)throw fmcsaStoppedError();
   const wait=Math.max(0,socrataNextRequestAt-Date.now());
-  if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
+  if(wait)await abortableDelay(wait,signal);
+  if(signal?.aborted)throw fmcsaStoppedError();
   socrataNextRequestAt=Date.now()+socrataAdaptiveGapMs;
  }finally{release();}
 }
@@ -246,7 +259,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
    await assertFmcsaNotStopping();
    let response=null;
    try{
-    await waitForSocrataSlot();
+    await waitForSocrataSlot(activeFmcsaAbortController?.signal);
     response=await fmcsaFetch(u);
     if(response.ok){
      rows=await fmcsaReadBody(response,true);
@@ -276,7 +289,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     if(status===429){
      socrataNextRequestAt=Math.max(socrataNextRequestAt,Date.now()+waitMs);
     }
-    await new Promise(resolve=>setTimeout(resolve,waitMs));
+    await abortableDelay(waitMs,activeFmcsaAbortController?.signal);
    }catch(e){
     if(e.code==='FMCSA_SCAN_STOPPED')throw e;
     if(lastError===e)throw e;
@@ -284,7 +297,7 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     if(attempt===maxAttempts-1)throw Error(lastError.message+(hasAppToken?'':' Add SOCRATA_APP_TOKEN in Railway Variables to obtain a dedicated application request pool.'));
     const waitMs=Math.min(30000,2000*Math.pow(2,attempt));
     await updateFmcsaSyncJob('running','FMCSA request issue for '+dataset+'. Retrying in '+Math.ceil(waitMs/1000)+' seconds…',null,null);
-    await new Promise(resolve=>setTimeout(resolve,waitMs));
+    await abortableDelay(waitMs,activeFmcsaAbortController?.signal);
    }
   }
   if(!completed)throw lastError||Error('FMCSA request failed for '+dataset+' after '+maxAttempts+' attempts.');
@@ -306,6 +319,7 @@ async function runFmcsaSync(stateCode,scanMode='last-5-months',scanJobId=null){
  activeFmcsaAbortController=scanController;activeFmcsaScanJobId=scanJobId;
  let imported=0,censusRows=0,matchedCensusRows=0,authorityRows=0,historyRows=0,historyDateRows=0,invalidMcDockets=0,missingGrantDate=0;const todayVerifiedMcNumbers=new Set();
  try{
+  await assertFmcsaNotStopping();
   // Fail closed: invalidate today's Zero Days rows before any external FMCSA calls.
   // Keep this inside try/finally so a database error cannot strand the advisory lock or stop controller.
   if(mode==='today'){
@@ -716,10 +730,11 @@ app.post('/api/admin/fmcsa-sync/zero-days',(q,s)=>auth(q,s,async()=>{if(q.sessio
 
 app.post('/api/admin/fmcsa-sync',(q,s)=>auth(q,s,()=>admin(q,s,async()=>{
  const requestedState=String(q.body?.state||'').trim().toUpperCase();
- const requestedMode=['today','last-5-months','five-plus-months','all-active'].includes(String(q.body?.mode||''))?String(q.body.mode):'last-5-months';
+ const rawMode=String(q.body?.mode||'');
+ const requestedMode=['today','last-5-months','five-plus-months','all-active','age-2-4','age-4-6','age-6-8','age-8-10','age-10-12'].includes(rawMode)?rawMode:'last-5-months';
  if(!US_STATE_CODES.has(requestedState))return s.status(400).json({error:'Select exactly one valid US state. All-state scans are disabled.'});
  const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error,scan_state,scan_mode) VALUES(1,'running','Starting FMCSA scan...',NOW(),NULL,NULL,NULL,$1,$2) ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting FMCSA scan...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL,scan_state=EXCLUDED.scan_state,scan_mode=EXCLUDED.scan_mode WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id",[requestedState,requestedMode]);
- if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.json(current.rows[0]||{status:'running',stage:'Scan already running.'});}
+ if(!claimed.rowCount){const current=await pool.query("SELECT status,stage,started_at FROM fmcsa_sync_jobs WHERE id=1");return s.status(409).json({error:'Another FMCSA scan is already running. Stop it and wait until status is STOPPED before starting a new scan.',...(current.rows[0]||{status:'running',stage:'Scan already running.'})});}
  s.status(202).json({status:'running',stage:'FMCSA '+requestedMode+' scan started for '+requestedState+' only.'});
  setImmediate(async()=>{
   try{
