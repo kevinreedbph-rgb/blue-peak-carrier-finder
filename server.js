@@ -763,7 +763,7 @@ async function runFullActiveDatabaseRefresh(resumeSnapshot=null){
   }else if(failures.length){
    const stage=stoppedForRateLimit
     ?'Full all-age Active MC import paused by FMCSA rate limiting after '+results.length+'/50 states; '+totalImported+' verified records remain saved. Retry after the source limit clears.'
-    :'Full 5+ month Active MC import partially completed: '+results.length+'/50 states, '+totalImported+' records saved. Check state errors and retry.';
+    :'Full all-age Active MC import partially completed: '+results.length+'/50 states, '+totalImported+' records saved. Check state errors and retry.';
    await updateFmcsaSyncJob('failed',stage,summary,failures.map(x=>x.state+': '+x.error).join('; ').slice(0,4000));
   }else{
    await updateFmcsaSyncJob('completed','Full all-age Active MC database import completed across all 50 states. '+totalImported+' verified records saved to shared Carrier Search.',summary,null);
@@ -779,9 +779,9 @@ app.post('/api/admin/fmcsa-sync/all-active',(q,s)=>auth(q,s,async()=>{if(q.sessi
  const previous=await pool.query("SELECT status,scan_mode,result FROM fmcsa_sync_jobs WHERE id=1");
  const prior=previous.rows[0];
  const resumeSnapshot=prior&&['failed','stopped'].includes(prior.status)&&prior.scan_mode==='all-active-50'&&prior.result?.scan_mode==='all-active-50'&&Number(prior.result.states_completed||0)<US_STATE_CODES.size?prior.result:null;
- const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error,scan_state,scan_mode) VALUES(1,'running','Starting full 5+ month Active MC database import across all 50 states...',NOW(),NULL,NULL,NULL,NULL,'all-active-50') ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting full 5+ month Active MC database import across all 50 states...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL,scan_state=NULL,scan_mode='all-active-50' WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
+ const claimed=await pool.query("INSERT INTO fmcsa_sync_jobs(id,status,stage,started_at,finished_at,result,error,scan_state,scan_mode) VALUES(1,'running','Starting full all-age Active MC database import across all 50 states...',NOW(),NULL,NULL,NULL,NULL,'all-active-50') ON CONFLICT(id) DO UPDATE SET status='running',stage='Starting full all-age Active MC database import across all 50 states...',started_at=NOW(),finished_at=NULL,result=NULL,error=NULL,scan_state=NULL,scan_mode='all-active-50' WHERE fmcsa_sync_jobs.status NOT IN ('running','stopping') RETURNING id");
  if(!claimed.rowCount){const current=await pool.query("SELECT status,stage FROM fmcsa_sync_jobs WHERE id=1");return s.status(409).json({error:'Another FMCSA sync is already running.',...current.rows[0]});}
- const stage=resumeSnapshot?'Resuming previous 5+ month import from the first incomplete state.':'Starting a fresh 5+ month import across all 50 states.';
+ const stage=resumeSnapshot?'Resuming previous all-age import from the first incomplete state.':'Starting a fresh all-age import across all 50 states.';
  s.status(202).json({status:'running',stage});
  setImmediate(()=>runFullActiveDatabaseRefresh(resumeSnapshot));
 }));
