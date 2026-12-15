@@ -297,8 +297,12 @@ async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
     if(lastError===e)throw e;
     lastError=e;
     if(attempt===maxAttempts-1)throw Error(lastError.message+(hasAppToken?'':' Add SOCRATA_APP_TOKEN in Railway Variables to obtain a dedicated application request pool.'));
-    const waitMs=Math.min(30000,2000*Math.pow(2,attempt));
-    await updateFmcsaSyncJob('running','FMCSA request issue for '+dataset+'. Retrying in '+Math.ceil(waitMs/1000)+' seconds…',null,null);
+    const waitMs=Math.min(30000,5000*Math.pow(2,attempt));
+    const errorName=String(e?.name||'Error').slice(0,80);
+    const errorCode=String(e?.cause?.code||e?.code||'').slice(0,80);
+    const errorMessage=String(e?.cause?.message||e?.message||e||'Unknown network error').replace(/[\\r\\n]+/g,' ').slice(0,240);
+    console.warn('FMCSA network/request failure for '+dataset+' (attempt '+(attempt+1)+'/'+maxAttempts+'): '+errorName+(errorCode?' ['+errorCode+']':'')+' — '+errorMessage);
+    await updateFmcsaSyncJob('running','FMCSA request issue for '+dataset+': '+errorMessage+'. Retrying in '+Math.ceil(waitMs/1000)+' seconds (attempt '+(attempt+1)+' of '+maxAttempts+').',null,null);
     await abortableDelay(waitMs,activeFmcsaAbortController?.signal);
    }
   }
