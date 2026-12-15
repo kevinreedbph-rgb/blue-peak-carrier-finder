@@ -162,6 +162,7 @@ async function assignLead(){try{await api('/admin/assignments',{method:'POST',bo
 async function loadPerformance(){if(currentUserRole!=='admin')return;const o=document.getElementById('performanceOut');try{const d=await api('/admin/performance');o.innerHTML='<table><tr><th>Team Member</th><th>Called Leads</th><th>Assigned Leads</th><th>Pending Follow-ups</th></tr>'+d.members.map(x=>'<tr><td>'+esc(x.email)+'</td><td>'+x.called+'</td><td>'+x.assigned+'</td><td>'+x.pending+'</td></tr>').join('')+'</table>'}catch(e){o.textContent=e.message}}
 
 
+function scannerStatusLabel(job){const stage=String(job?.stage||'');if(/FMCSA rate limit|pausing .* seconds|retrying in .* seconds/i.test(stage))return 'PAUSED · RATE LIMIT';return String(job?.status||'queued').toUpperCase()}
 function scannerModeLabel(mode){const v=String(mode||'');if(v==='today')return 'Daily Scanner';if(v==='last-5-months')return '0–5 Months Scanner';if(v==='five-plus-months')return '5+ Months Active MC Scanner';if(v==='all-active')return 'All Active MC Scanner';return 'Shared Scanner'}
 let sharedScannerOffset=0,sharedScannerTotal=0,sharedScannerRows=[];
 function startScannerResultsPolling(){if(!scannerResultsTimer)scannerResultsTimer=setInterval(refreshScannerResults,5000);checkFmcsaStatus()}
