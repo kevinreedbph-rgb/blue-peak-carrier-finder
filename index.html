@@ -185,13 +185,15 @@ async function runSelectedStateScanner(mode){
    if(!/already has a scan queued or running/i.test(e.message))throw e;
    const first=await api('/my/fmcsa-scans'),existing=(first.scans||[]).find(x=>['queued','running','stopping'].includes(String(x.status||'').toLowerCase()));
    if(!existing)throw e;
-   activePersonalScanId=Number(existing.id);await loadScannerHistory();
+   activePersonalScanId=Number(existing.id);
    const status=String(existing.status||'').toLowerCase();
    if(status==='queued'||status==='running'){
-    msg.textContent='Your '+scannerModeLabel(existing.scan_mode)+' for '+existing.state+' is already active. Reconnecting to this scan now…';
     stop.classList.remove('hidden');stop.disabled=false;
+    msg.textContent='Your '+scannerModeLabel(existing.scan_mode)+' for '+existing.state+' is already active. Reconnecting to this scan now…';
+    await loadScannerHistory();
     return {job:existing,resumed:true};
    }
+   await loadScannerHistory();
    msg.textContent='Your previous scan is finishing its Stop request. Waiting until it is fully STOPPED before starting a new scan…';
    const waitStarted=Date.now();
    while(Date.now()-waitStarted<120000){
@@ -207,6 +209,7 @@ async function runSelectedStateScanner(mode){
  try{
   const d=await createAfterStop(),job=d.job||{};activePersonalScanId=Number(job.id);
   modeLabel=scannerModeLabel(job.scan_mode||mode);
+  if(activePersonalScanId){stop.classList.remove('hidden');stop.disabled=false;}
   await loadScannerHistory();
   if(!d.resumed)msg.textContent='Your '+modeLabel+' has started for '+state+'. Loading scan progress…';
   await monitorSelectedStateScan(job.scan_mode||mode,job.state||state,activePersonalScanId);
