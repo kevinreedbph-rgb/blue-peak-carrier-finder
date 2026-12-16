@@ -243,7 +243,10 @@ async function cacheSocrataPage(key,dataset,rows){
  await pool.query("DELETE FROM fmcsa_socrata_page_cache WHERE saved_at<NOW()-INTERVAL '24 hours'");
 }
 async function socrataEach(dataset,where,select,order,group,onRows,onProgress){
- let offset=0,limit=50000;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?12:3;
+ // Smaller state-scoped pages keep the official FMCSA/Socrata response lightweight.
+ // Large 50k-row responses can time out or trigger upstream throttling; pagination
+ // and the existing 24-hour page cache preserve completeness without losing rows.
+ let offset=0,limit=5000;const configuredSocrataToken=String(process.env.SOCRATA_APP_TOKEN||'').trim(),hasAppToken=!!configuredSocrataToken&&/^[\x20-\x7E]+$/.test(configuredSocrataToken),maxAttempts=hasAppToken?12:3;
  for(;;){
   await assertFmcsaNotStopping();
   const u=new URL('https://data.transportation.gov/resource/'+dataset+'.json');
